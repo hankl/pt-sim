@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>电力交易练习台</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- 左侧导航（对齐官方：224px 固定、分组、选中态青绿） -->
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark">⚡</span>
+          <span class="brand-text">电力交易练习台</span>
+        </div>
+
+        <div class="nav-group-title">交易准备</div>
+        <button class="tab nav-item" data-tab="base">
+          <span class="ico">▤</span><span>集中竞价申报</span>
+        </button>
+        <button class="tab nav-item" data-tab="rolling">
+          <span class="ico">▥</span><span>滚动撮合工作台</span>
+        </button>
+        <button class="tab nav-item" data-tab="da">
+          <span class="ico">▦</span><span>现货申报与结果</span>
+        </button>
+
+        <div class="nav-group-title">结算</div>
+        <button class="tab nav-item" data-tab="result">
+          <span class="ico">¥</span><span>我的仿真活动与结算</span>
+        </button>
+
+        <div class="side-foot">
+          <div class="muted small">参数速查</div>
+          <div class="small" id="side-anchor">—</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <!-- 顶栏 -->
+        <header class="topbar">
+          <div class="crumbs" id="crumbs">首页 / 中长期交易 / 集中竞价申报</div>
+          <div class="top-right">
+            <span id="phase" class="badge">—</span>
+            <select id="role" class="select">
+              <option value="GEN">发电商（煤机1 + 燃机1）</option>
+              <option value="RET">售电商（负荷1）</option>
+            </select>
+            <button id="reset" class="btn">重开一场</button>
+            <div class="user-chip"><span class="dot"></span><span id="user-name">练习账号 · GEN1</span></div>
+          </div>
+        </header>
+
+        <!-- 多页签条（对齐官方 tab strip） -->
+        <div class="tabstrip" id="tabstrip"></div>
+
+        <div class="content">
+          <!-- ① 集中竞价 -->
+          <section id="tab-base" class="page">
+            <div class="page-head">
+              <h2>集中竞价申报</h2>
+              <div class="page-tools">
+                <span class="hint-inline">边际统一出清价 =（购方边际价 + 售方边际价）÷ 2</span>
+                <button id="base-preview" class="btn ghost">预览出清</button>
+                <button id="base-run" class="btn primary">提交并出清 →</button>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">我的资源申报</div>
+              <p class="hint">
+                卖价严格递增、买价严格递减；每资源 1~5 段，合计 ≥2 MWh，电量步长 1 MWh，价格 200~800 元/MWh（步长 0.1）。
+              </p>
+              <div id="base-form"></div>
+              <div id="base-out" class="out"></div>
+            </div>
+          </section>
+
+          <!-- ② 滚动撮合 -->
+          <section id="tab-rolling" class="page">
+            <div class="page-head">
+              <h2>滚动撮合工作台</h2>
+              <div class="page-tools">
+                <div id="block-picker" class="blocks"></div>
+                <button id="roll-flip" class="btn ghost">切换买卖方向</button>
+                <button id="roll-refresh" class="btn">刷新盘口</button>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">分时段交易盘口</div>
+              <p class="hint">
+                价格优先、时间优先、<b>在簿价成交</b>（成交价 = 被动挂单价）。换向后本标的原方向挂单全部撤销，已成交保留。
+              </p>
+              <div class="cols">
+                <div class="col">
+                  <div class="sub-title">盘口深度</div>
+                  <div id="book"></div>
+                </div>
+                <div class="col">
+                  <div class="sub-title">下单 / 额度 / 我的订单</div>
+                  <div id="order-form"></div>
+                  <div id="quota" class="out"></div>
+                  <div id="my-orders" class="out"></div>
+                  <div class="sub-title">最新成交</div>
+                  <div id="trades"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ③ 现货 -->
+          <section id="tab-da" class="page">
+            <div class="page-head">
+              <h2>现货申报与结果</h2>
+              <div class="page-tools">
+                <button id="da-run" class="btn primary">提交并出清现货 →</button>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">日前申报</div>
+              <p class="hint">
+                发电：1~5 段，首段从 0 起、首段终点 ≥ 最小技术出力、末段终点 = 有效最大出力、价格非递减。<br />
+                售电：96 点电量，可报区间为冻结实时电量的 90%~110%（结算免回收区间是 95%~105%，两者不同）。
+              </p>
+              <div id="da-form"></div>
+              <div id="da-out" class="out"></div>
+            </div>
+          </section>
+
+          <!-- ④ 结果 -->
+          <section id="tab-result" class="page">
+            <div class="page-head">
+              <h2>我的仿真活动与结算</h2>
+              <div class="page-tools">
+                <span class="hint-inline">应收、应付与净额按正式市场收付汇总，自身经营成本单独列示</span>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-title">本人逐日账单</div>
+              <div id="result"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>

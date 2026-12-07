@@ -1,0 +1,547 @@
+/* 电力交易练习台前端（无框架、无构建） */
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  for (const k of kids) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+};
+const yuan = (cents) => (Number(cents) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const price = (p) => (p / 100).toFixed(2);
+const p10 = (p) => (p / 10).toFixed(1);
+const hhmm = (i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`;
+
+async function api(path, body, method) {
+  const res = await fetch(path, {
+    method: method ?? (body ? 'POST' : 'GET'),
+    headers: { 'content-type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.message || 'request failed'), { data });
+  return data;
+}
+
+const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null };
+
+/* ───────────── 导航（对齐官方：侧栏 + 多页签条 + 面包屑） ───────────── */
+const TABS = {
+  base: { label: '集中竞价申报', crumb: '首页 / 中长期交易 / 集中竞价申报', icon: '▤' },
+  rolling: { label: '滚动撮合工作台', crumb: '首页 / 中长期交易 / 滚动撮合工作台', icon: '▥' },
+  da: { label: '现货申报与结果', crumb: '首页 / 现货交易 / 现货申报与结果', icon: '▦' },
+  result: { label: '我的仿真活动与结算', crumb: '首页 / 结算 / 我的仿真活动与结算', icon: '¥' },
+};
+const opened = new Set(['base']);
+
+function renderStrip(active) {
+  const strip = $('#tabstrip');
+  strip.innerHTML = '';
+  for (const t of opened) {
+    const chip = el('div', { class: 'tab-chip' + (t === active ? ' active' : ''), onclick: () => setActive(t) },
+      el('span', { class: 'ico' }, TABS[t].icon),
+      TABS[t].label,
+    );
+    if (t !== 'base') {
+      chip.append(el('span', { class: 'muted', onclick: (e) => { e.stopPropagation(); opened.delete(t); if (active === t) setActive('base'); else renderStrip(active); } }, ' ✕'));
+    }
+    strip.append(chip);
+  }
+}
+
+function setActive(tab) {
+  opened.add(tab);
+  document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === tab));
+  document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + tab));
+  $('#crumbs').textContent = TABS[tab].crumb;
+  renderStrip(tab);
+  if (tab === 'rolling') loadBook();
+  if (tab === 'da') loadDa();
+  if (tab === 'result') loadResults();
+}
+
+document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => setActive(b.dataset.tab)));
+
+$('#role').addEventListener('change', async (e) => {
+  await api('/api/session', { role: e.target.value });
+  await boot();
+});
+$('#reset').addEventListener('click', async () => {
+  await api('/api/session', { role: $('#role').value });
+  await boot();
+});
+
+async function boot() {
+  state.session = await api('/api/session');
+  $('#role').value = state.session.role;
+  $('#user-name').textContent = `练习账号 · ${state.session.myTeamId}`;
+  const params = await api('/api/params');
+  $('#side-anchor').innerHTML = '';
+  if (params.myCostAnchor?.length) {
+    for (const a of params.myCostAnchor) {
+      const lo = a.points[0]?.marginal ?? 0;
+      const hi = a.points.at(-1)?.marginal ?? 0;
+      $('#side-anchor').append(el('div', { class: 'small' }, `${a.resourceId} 边际成本 ${lo} → ${hi} 元/MWh`));
+    }
+  } else {
+    $('#side-anchor').append(el('div', { class: 'muted' }, '负荷实时曲线已冻结，可按 90%~110% 申报'));
+  }
+  const phase = $('#phase');
+  phase.textContent = { BASE: '① 基荷', ROLLING: '② 滚动', DA: '③ 日前', DONE: '④ 已出清' }[state.session.phase];
+  phase.classList.toggle('on', state.session.phase !== 'BASE');
+  await loadBase();
+  await loadBook();
+  $('#result').innerHTML = '<p class="muted">尚未出清。</p>';
+  state.results = null;
+  setActive('base');
+}
+
+/* ───────────── ① 基荷 ───────────── */
+async function loadBase() {
+  state.baseMy = await api('/api/base/my');
+  const wrap = $('#base-form');
+  wrap.innerHTML = '';
+  for (const r of state.baseMy) {
+    const segs = [...r.declared.segments];
+    while (segs.length < 5) segs.push({ qty: 0, priceX10: 0 });
+    const rows = segs.map((s, i) =>
+      el('tr', {},
+        el('td', {}, `第 ${i + 1} 段`),
+        el('td', {}, el('input', { value: s.qty, 'data-k': 'qty', 'data-i': i })),
+        el('td', {}, el('input', { value: s.priceX10 ? p10(s.priceX10) : '', 'data-k': 'price', 'data-i': i })),
+      ),
+    );
+    wrap.append(
+      el('div', { class: 'card' },
+        el('div', { class: 'row' },
+          el('div', {},
+            el('b', {}, r.resourceId),
+            el('span', { class: r.side === 'BUY' ? 'buy' : 'sell' }, `　${r.side === 'BUY' ? '购方' : '售方'}`),
+            el('span', { class: 'muted' }, `　额度上限 ${r.quota.toLocaleString()} MWh`),
+          ),
+          el('button', { class: 'btn ghost', onclick: () => submitBase(r.resourceId) }, '提交本资源'),
+        ),
+        el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, '段'), el('th', {}, '电量 (MWh)'), el('th', {}, '价格 (元/MWh)'))), el('tbody', {}, ...rows)),
+      ),
+    );
+  }
+  $('#base-preview').onclick = previewBase;
+  $('#base-run').onclick = runBase;
+}
+
+function readSegs(card) {
+  const inputs = card.querySelectorAll('input');
+  const segs = [];
+  for (let i = 0; i < 5; i++) {
+    const qty = Number(inputs[i * 2].value || 0);
+    const pr = Number(inputs[i * 2 + 1].value || 0);
+    if (qty > 0) segs.push({ qty, priceX10: Math.round(pr * 10) });
+  }
+  return segs;
+}
+
+async function submitBase(resourceId) {
+  const card = [...document.querySelectorAll('#base-form .card')].find((c) => c.textContent.includes(resourceId));
+  const r = await api('/api/base/declare', { resourceId, segments: readSegs(card) });
+  const out = $('#base-out');
+  out.innerHTML = '';
+  out.append(r.ok ? el('p', { class: 'ok' }, `${resourceId} 已提交`) : violationList(r.violations));
+}
+
+function violationList(vs) {
+  const box = el('div', { class: 'err' });
+  for (const v of vs ?? []) box.append(el('div', {}, `[${v.code}] ${v.message}`));
+  return box;
+}
+
+async function previewBase() {
+  const r = await api('/api/base/preview', {});
+  const out = $('#base-out');
+  out.innerHTML = '';
+  out.append(
+    el('div', { class: 'card' },
+      el('div', { class: 'kv' },
+        el('div', {}, '成交总量'), el('div', {}, `${r.volume.toLocaleString()} MWh`),
+        el('div', {}, '统一出清价'), el('div', { class: 'big' }, `${price(r.priceC ?? 0)} 元/MWh`),
+        el('div', {}, '购方边际价 / 售方边际价'), el('div', {}, `${p10(r.buyMarginalX10 ?? 0)} / ${p10(r.sellMarginalX10 ?? 0)}`),
+        el('div', {}, '我的成交'), el('div', {}, r.mine.length ? r.mine.map((m) => `${m.resourceId} ${m.qty.toLocaleString()} MWh`).join('；') : '无'),
+      ),
+    ),
+  );
+}
+
+async function runBase() {
+  if (!confirm('正式出清后将无法再修改基荷申报，继续？')) return;
+  const r = await api('/api/run/base', {});
+  $('#base-out').innerHTML = '';
+  $('#base-out').append(
+    el('div', { class: 'card' },
+      el('p', {}, `基荷出清完成：${r.volume.toLocaleString()} MWh @ ${price(r.priceC)} 元/MWh`),
+      el('p', { class: 'muted' }, r.mine.length ? r.mine.map((m) => `${m.resourceId} 成交 ${m.qty.toLocaleString()} MWh`).join('；') : '本队未成交'),
+      el('p', { class: 'muted' }, '已进入② 四小时滚动撮合，机器人盘口已就位。'),
+    ),
+  );
+  await boot();
+}
+
+/* ───────────── ② 滚动 ───────────── */
+function renderBlocks() {
+  const labels = ['00–04', '04–08', '08–12', '12–16', '16–20', '20–24'];
+  const box = $('#block-picker');
+  box.innerHTML = '';
+  labels.forEach((l, i) =>
+    box.append(el('button', { class: i === state.block ? 'active' : '', onclick: () => { state.block = i; renderBlocks(); loadBook(); } }, `范围${i + 1} ${l}`)),
+  );
+}
+
+async function loadBook() {
+  if (!state.session || state.session.phase === 'BASE') {
+    $('#book').innerHTML = '<p class="muted">请先完成基荷出清。</p>';
+    return;
+  }
+  renderBlocks();
+  const d = await api(`/api/rolling/book?block=${state.block}`);
+  const depth = d.depth;
+  const book = $('#book');
+  book.innerHTML = '';
+  const maxQ = Math.max(1, ...[...depth.bids, ...depth.asks].map((l) => l.qty));
+  const bar = (q, cls) => el('div', { class: cls, style: `height:3px;width:${(q / maxQ) * 100}%;margin-left:auto` });
+  book.append(
+    el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, '卖盘 价格'), el('th', {}, '数量'), el('th', {}, ''))),
+      el('tbody', {}, ...[...depth.asks].reverse().map((l) => el('tr', {}, el('td', { class: 'sell' }, price(l.priceX10 * 10)), el('td', {}, l.qty), el('td', {}, bar(l.qty, 'sell'))))),
+    ),
+    el('div', { class: 'muted', style: 'padding:6px 8px' }, `价差 ${depth.bestAskX10 && depth.bestBidX10 ? p10(depth.bestAskX10 - depth.bestBidX10) : '—'}`),
+    el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, '买盘 价格'), el('th', {}, '数量'), el('th', {}, ''))),
+      el('tbody', {}, ...depth.bids.map((l) => el('tr', {}, el('td', { class: 'buy' }, price(l.priceX10 * 10)), el('td', {}, l.qty), el('td', {}, bar(l.qty, 'buy'))))),
+    ),
+  );
+
+  const dir = d.direction === 'FORWARD' ? '顺向' : '反向';
+  const side = (id, fwd) => {
+    if (id.startsWith('负荷')) return fwd === 'FORWARD' ? '买入' : '转卖';
+    return fwd === 'FORWARD' ? '卖出' : '买回';
+  };
+  $('#order-form').innerHTML = '';
+  const resSel = el('select', {}, ...state.session.myResources.map((id) => el('option', { value: id }, id)));
+  const qty = el('input', { value: 20 });
+  // 默认价格填「对手方最优价」，方便直接点价成交
+  const isBuy = side(state.session.myResources[0], d.direction) === '买入';
+  const refPrice = isBuy ? depth.bestAskX10 : depth.bestBidX10;
+  const pr = el('input', { value: refPrice ? p10(refPrice) : 340 });
+  $('#order-form').append(
+    el('div', { class: 'card' },
+      el('div', {}, `当前方向：`, el('b', {}, `${dir}（${side(state.session.myResources[0], d.direction)}）`)),
+      el('div', { style: 'margin-top:8px;display:flex;gap:8px;align-items:center' },
+        resSel, qty, el('span', { class: 'muted' }, 'MWh'), pr, el('span', { class: 'muted' }, '元/MWh'),
+        el('button', {
+          class: 'btn primary',
+          onclick: async () => {
+            try {
+              const r = await api('/api/rolling/order', {
+                resourceId: resSel.value, blockNo: state.block, qty: Number(qty.value), priceX10: Math.round(Number(pr.value) * 10),
+              });
+              if (r.trades.length) alert(`成交 ${r.trades.map((t) => `${t.qty} MWh @ ${price(t.priceC)}`).join('，')}`);
+              loadBook();
+            } catch (e) {
+              alert((e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
+            }
+          },
+        }, '下单'),
+      ),
+    ),
+  );
+
+  $('#quota').innerHTML = '';
+  $('#quota').append(
+    el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, '资源'), el('th', {}, '净仓位'), el('th', {}, '正向可用'), el('th', {}, '反向可用'))),
+      el('tbody', {}, ...d.quotas.map((q) => el('tr', {},
+        el('td', {}, q.resourceId),
+        el('td', {}, (q.netU / 1e6).toFixed(1)),
+        el('td', {}, q.maxForwardOrderMwh),
+        el('td', {}, q.maxReverseOrderMwh),
+      ))),
+    ),
+  );
+
+  $('#my-orders').innerHTML = '';
+  $('#my-orders').append(
+    d.mine.length
+      ? el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, '订单'), el('th', {}, '方向'), el('th', {}, '价格'), el('th', {}, '剩余'), el('th', {}, ''))),
+          el('tbody', {}, ...d.mine.map((o) => el('tr', {},
+            el('td', {}, o.resourceId),
+            el('td', { class: o.side === 'BUY' ? 'buy' : 'sell' }, o.side === 'BUY' ? '买' : '卖'),
+            el('td', {}, price(o.priceX10 * 10)),
+            el('td', {}, o.qty - o.filled),
+            el('td', {}, el('button', { class: 'btn ghost', onclick: async () => { await api('/api/rolling/cancel', { orderId: o.id }); loadBook(); } }, '撤单')),
+          ))),
+        )
+      : el('p', { class: 'muted' }, '无挂单'),
+  );
+
+  $('#trades').innerHTML = '';
+  $('#trades').append(
+    d.trades.length
+      ? el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, '买'), el('th', {}, '卖'), el('th', {}, '电量'), el('th', {}, '成交价'))),
+          el('tbody', {}, ...d.trades.map((t) => el('tr', {},
+            el('td', {}, t.buyResourceId), el('td', {}, t.sellResourceId), el('td', {}, t.qty), el('td', {}, price(t.priceC)),
+          ))),
+        )
+      : el('p', { class: 'muted' }, '暂无成交'),
+  );
+
+  $('#roll-flip').onclick = async () => {
+    if (!confirm('换向后本标的原方向挂单将全部撤销（已成交保留），继续？')) return;
+    try {
+      await api('/api/rolling/flip', { blockNo: state.block });
+      loadBook();
+    } catch (e) {
+      alert((e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
+    }
+  };
+  $('#roll-refresh').onclick = loadBook;
+}
+
+/* ───────────── ③ 日前 ───────────── */
+async function loadDa() {
+  state.daInfo = await api('/api/da/info');
+  const wrap = $('#da-form');
+  wrap.innerHTML = '';
+  for (const r of state.daInfo) {
+    if (r.type === 'GEN') {
+      const rows = r.bid.segments.map((s, i) =>
+        el('tr', {},
+          el('td', {}, `第 ${i + 1} 段`),
+          el('td', {}, el('input', { value: s.endMw, 'data-k': 'endMw' })),
+          el('td', {}, el('input', { value: p10(s.priceX10), 'data-k': 'price' })),
+          el('td', { class: 'muted' }, `${Math.round(r.costAnchor[i]?.marginal ?? 0)} 元/MWh 边际成本`),
+        ),
+      );
+      wrap.append(
+        el('div', { class: 'card' },
+          el('div', { class: 'row' },
+            el('div', {}, el('b', {}, r.resourceId), el('span', { class: 'muted' }, `　出力区间 ${r.tech.minMw}~${r.tech.maxMw} MW`)),
+            el('button', { class: 'btn ghost', onclick: () => submitGen(r.resourceId) }, '提交报价'),
+          ),
+          el('table', {},
+            el('thead', {}, el('tr', {}, el('th', {}, '段'), el('th', {}, '终点出力 (MW)'), el('th', {}, '报价 (元/MWh)'), el('th', {}, '参考'))),
+            el('tbody', {}, ...rows),
+          ),
+          el('p', { class: 'muted' }, `成本锚：${r.costAnchor.map((c) => `${c.mw}MW→${c.marginal}`).join('  ')} 元/MWh`),
+        ),
+      );
+    } else {
+      const rows = r.declared.map((v, i) =>
+        el('label', {},
+          el('span', { class: 'muted' }, hhmm(i)),
+          el('input', {
+            value: v.toFixed(1), 'data-i': i,
+            oninput: (e) => {
+              const val = Number(e.target.value);
+              const ok = val >= r.lower[i] - 1e-9 && val <= r.upper[i] + 1e-9;
+              e.target.classList.toggle('bad', !ok);
+            },
+          }),
+        ),
+      );
+      wrap.append(
+        el('div', { class: 'card' },
+          el('div', { class: 'row' },
+            el('div', {}, el('b', {}, r.resourceId), el('span', { class: 'muted' }, '　96 点日前电量（MWh）')),
+            el('div', { class: 'actions' },
+              ...[0.9, 0.95, 1.0, 1.05, 1.1].map((f) =>
+                el('button', { class: 'btn ghost', onclick: () => fillRatio(r, f) }, `${Math.round(f * 100)}%`),
+              ),
+              el('button', { class: 'btn ghost', onclick: () => submitLoad(r.resourceId) }, '提交'),
+            ),
+          ),
+          el('p', { class: 'muted' }, `可报区间 = 冻结实时电量 × 90%~110%；结算免回收区间是 × 95%~105%，超出部分才可能被回收。`),
+          el('div', { class: 'grid96 scroll' }, ...rows),
+        ),
+      );
+    }
+  }
+  $('#da-run').onclick = runSpot;
+}
+
+function fillRatio(r, f) {
+  const inputs = document.querySelectorAll(`#da-form input[data-i]`);
+  r.frozenRt.forEach((v, i) => {
+    inputs[i].value = (Math.round(v * f * 10) / 10).toFixed(1);
+    inputs[i].classList.remove('bad');
+  });
+}
+
+async function submitGen(resourceId) {
+  const card = [...document.querySelectorAll('#da-form .card')].find((c) => c.textContent.includes(resourceId));
+  const inputs = card.querySelectorAll('input');
+  const segments = [];
+  for (let i = 0; i < 5; i++) {
+    const end = inputs[i * 2];
+    const p = inputs[i * 2 + 1];
+    if (!end || end.value === '') continue;
+    segments.push({ endMw: Number(end.value), priceX10: Math.round(Number(p.value) * 10) });
+  }
+  const r = await api('/api/da/gen', { resourceId, segments });
+  alert(r.ok ? `${resourceId} 报价已提交` : r.violations.map((v) => v.message).join('\n'));
+}
+
+async function submitLoad(resourceId) {
+  const inputs = [...document.querySelectorAll('#da-form input[data-i]')];
+  const points = inputs.map((i) => Number(i.value));
+  const r = await api('/api/da/load', { resourceId, points });
+  alert(r.ok ? `${resourceId} 日前电量已提交` : r.violations.slice(0, 5).map((v) => v.message).join('\n'));
+}
+
+async function runSpot() {
+  if (!confirm('将按你当前的申报出清现货并生成日账单，继续？')) return;
+  const out = $('#da-out');
+  out.innerHTML = '<p class="muted">出清中…</p>';
+  const r = await api('/api/run/spot', {});
+  out.innerHTML = '';
+  out.append(
+    el('div', { class: 'card' },
+      el('div', { class: 'kv' },
+        el('div', {}, '日前统一价'), el('div', {}, `${price(r.summary.daUniform[0])} ~ ${price(r.summary.daUniform[1])} 元/MWh`),
+        el('div', {}, '实时统一价'), el('div', {}, `${price(r.summary.rtUniform[0])} ~ ${price(r.summary.rtUniform[1])} 元/MWh`),
+        el('div', {}, '阻塞时段'), el('div', {}, `${r.summary.congestedIntervals} 个`),
+        el('div', {}, '启动机组'), el('div', {}, r.summary.startups.map((s) => s.id).join(', ') || '无'),
+        el('div', {}, '账本闭环'), el('div', { class: r.summary.balanced ? 'ok' : 'err' }, r.summary.balanced ? '✅ 平衡' : '❌ 不平衡'),
+      ),
+      el('p', { class: 'muted' }, '已生成账单，切到 ④ 查看。'),
+    ),
+  );
+  await api('/api/session');
+  state.session.phase = 'DONE';
+  $('#phase').textContent = '④ 已出清';
+  $('#phase').classList.add('on');
+  document.querySelector('[data-tab="result"]').click();
+}
+
+/* ───────────── ④ 结果与账单 ───────────── */
+/* 科目名与官方账单一致（取自 119.45.174.200 的「本人费用构成」） */
+const CAT_LABEL = {
+  CONTRACT_ENERGY: '中长期原价合同电费',
+  NODE_SPREAD: '中长期节点价差电费',
+  DA_DEVIATION: '日前偏差电能量金额',
+  RT_DEVIATION: '实时偏差电能量金额',
+  COAL_K_DIRECT: '燃煤机组 k 机制（直接回收/返还）',
+  COAL_K_ALLOC: '燃煤机组 k 机制（剩余分摊）',
+  GEN_MIDTERM_RECYCLE: '发电侧中长期超额收益回收',
+  LOAD_MIDTERM_RECYCLE: '用电侧中长期超额收益回收',
+  LOAD_DA_DEVIATION_RECYCLE: '用电侧日前申报偏差收益回收',
+  RECYCLE_RETURN: '回收池返还',
+  STARTUP_COMPENSATION: '启动补偿',
+  STARTUP_COMPENSATION_ALLOC: '启动补偿分摊',
+  STRUCTURAL_DEVIATION: '结构性偏差分配',
+  VOLUME_PRICE_IMBALANCE: '市场量价不平衡分配',
+};
+
+async function loadResults() {
+  const r = await api('/api/results');
+  const box = $('#result');
+  box.innerHTML = '';
+  if (!r.ready) {
+    box.append(el('p', { class: 'muted' }, '尚未出清。请先完成 ① 基荷、② 滚动、③ 日前。'));
+    return;
+  }
+  const s = r.summary;
+  const gen = s.my.role === 'GEN';
+  const ph = $('#phase');
+  ph.textContent = '④ 已出清';
+  ph.classList.add('on');
+  const mine = r.bills.reduce((a, b) => a + b.totals.marketNetCents, 0);
+  box.append(
+    el('div', { class: 'card' },
+      el('div', { class: 'row' },
+        el('div', {},
+          el('div', { class: 'muted' }, `本人资源 ${r.bills.length} 个 · ${gen ? '发电侧' : '负荷侧'}`),
+          el('div', { class: 'muted small' }, gen ? '市场净收入（应收 − 应付）' : '净购电费用（应付 − 应收）'),
+          el('div', { class: 'big warn', style: 'font-size:26px' }, `${yuan(Math.abs(mine))} 元`),
+        ),
+        el('div', { style: 'text-align:right' },
+          el('div', {}, el('span', { class: 'muted' }, '本轮排名 '), el('b', { style: 'font-size:18px;color:var(--accent)' }, `第 ${s.my.rank ?? '-'} / ${gen ? r.ranking.gens.length : r.ranking.loads.length}`)),
+          el('div', { class: 'muted small' }, gen
+            ? `经营收益 ${yuan(s.my.teamProfitCents ?? 0)} 元`
+            : `综合平均购电成本 ${(s.my.teamAvgPriceYuan ?? 0).toFixed(2)} 元/MWh`),
+        ),
+      ),
+    ),
+  );
+
+  for (const b of r.bills) {
+    const rows = b.items
+      .filter((i) => i.amountCents !== 0)
+      .map((i) => el('tr', {}, el('td', {}, CAT_LABEL[i.category] ?? i.category), el('td', {}, yuan(i.amountCents))));
+    box.append(
+      el('div', { class: 'card' },
+        el('div', { class: 'row' },
+          el('div', {}, el('b', {}, b.resourceId), el('span', { class: 'muted' }, `　${b.kind}`)),
+          el('div', {},
+            el('span', { class: 'muted' }, '应收 '), el('span', { class: 'buy' }, yuan(b.totals.receivableCents)),
+            el('span', { class: 'muted' }, '　应付 '), el('span', { class: 'sell' }, yuan(b.totals.payableCents)),
+          ),
+        ),
+        el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, '科目'), el('th', {}, '金额 (元)'))),
+          el('tbody', {},
+            ...rows,
+            el('tr', {}, el('td', {}, el('b', {}, '市场净额')), el('td', {}, el('b', {}, yuan(b.totals.marketNetCents)))),
+            b.totals.operatingProfitCents !== null
+              ? el('tr', {}, el('td', {}, `燃料 ${yuan(b.totals.fuelCostCents)} / 启停 ${yuan(b.totals.startupCostCents)}`), el('td', {}, el('b', {}, `经营收益 ${yuan(b.totals.operatingProfitCents)}`)))
+              : el('tr', {}, el('td', {}, `净购电费用（实时 ${b.totals.rtDayMwh.toFixed(1)} MWh）`), el('td', {}, el('b', {}, yuan(b.totals.netPurchaseCostCents ?? 0)))),
+          ),
+        ),
+      ),
+    );
+  }
+
+  const ranking = s.my.role === 'GEN' ? r.ranking.gens : r.ranking.loads;
+  const rows = ranking.slice(0, 10).map((x) =>
+    el('tr', {},
+      el('td', {}, x.rank),
+      el('td', {}, x.teamId),
+      el('td', {}, s.my.role === 'GEN' ? yuan(x.profitCents) : x.avgPriceYuan.toFixed(2)),
+    ),
+  );
+  box.append(
+    el('div', { class: 'card' },
+      el('h3', { style: 'margin-top:0' }, '排行榜（前 10）'),
+      el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, '名次'), el('th', {}, '队伍'), el('th', {}, s.my.role === 'GEN' ? '经营收益 (元)' : '购电成本 (元/MWh)'))),
+        el('tbody', {}, ...rows),
+      ),
+    ),
+  );
+
+  const congested = r.news.filter((n) => n.congested);
+  if (congested.length) {
+    box.append(
+      el('div', { class: 'card' },
+        el('h3', { style: 'margin-top:0' }, '阻塞时段（节点电价分化）'),
+        el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, '时段'), el('th', {}, '负荷 MW'), el('th', {}, '节点1'), el('th', {}, '节点2'), el('th', {}, '节点3'), el('th', {}, '统一价'))),
+          el('tbody', {}, ...congested.slice(0, 12).map((n) =>
+            el('tr', {},
+              el('td', {}, hhmm(n.index)),
+              el('td', {}, n.loadMw.toFixed(0)),
+              el('td', {}, price(n.nodePriceC['1'])),
+              el('td', {}, price(n.nodePriceC['2'])),
+              el('td', {}, price(n.nodePriceC['3'])),
+              el('td', {}, price(n.uniformPriceC)),
+            ),
+          )),
+        ),
+      ),
+    );
+  }
+}
+
+boot();

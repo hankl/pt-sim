@@ -1,0 +1,21 @@
+{
+  "name": "pt-sim",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@10.33.2",
+  "scripts": {
+    "test": "pnpm -r --filter @pt/engine test",
+    "test:watch": "pnpm -r --filter @pt/engine test:watch",
+    "api": "pnpm --filter @pt/api start",
+    "api:dev": "pnpm --filter @pt/api dev",
+    "typecheck": "pnpm -r exec tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "fast-check": "^4.11.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
