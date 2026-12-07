@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 · 电力交易练习台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <style>
+      .login-wrap { min-height: 100vh; display: grid; place-items: center; background: radial-gradient(1200px 600px at 50% -10%, #16222e 0%, #10151c 60%); }
+      .login-card { width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 28px 26px; }
+      .login-card h1 { font-size: 17px; margin: 0 0 4px; color: var(--fg-strong); font-weight: 600; }
+      .login-card p { margin: 0 0 20px; color: var(--dim); font-size: 12px; }
+      .login-card label { display: block; color: var(--muted); font-size: 12px; margin: 14px 0 6px; }
+      .login-card input { width: 100%; text-align: left; padding: 9px 11px; }
+      .login-card button { width: 100%; margin-top: 20px; padding: 10px; font-size: 13px; }
+      .err-msg { color: var(--sell); font-size: 12px; min-height: 18px; margin-top: 10px; }
+      .accounts { margin-top: 16px; color: var(--dim); font-size: 11px; line-height: 1.8; }
+      .accounts code { color: var(--accent); }
+    </style>
+  </head>
+  <body>
+    <div class="login-wrap">
+      <form class="login-card" id="form">
+        <h1>电力交易练习台</h1>
+        <p>60 个主体 · 人类账号 + 机器人同场竞价</p>
+
+        <label for="u">账号</label>
+        <input id="u" name="username" autocomplete="username" placeholder="pc1" required />
+        <label for="p">口令</label>
+        <input id="p" name="password" type="password" autocomplete="current-password" placeholder="默认口令见配置" required />
+
+        <button class="btn primary" type="submit" id="submit">登录</button>
+        <div class="err-msg" id="err"></div>
+        <div class="accounts" id="accounts"></div>
+      </form>
+    </div>
+    <script>
+      const KEY = 'pt-token';
+      const form = document.getElementById('form');
+      const err = document.getElementById('err');
+
+      fetch('/api/me')
+        .then((r) => r.json())
+        .then((d) => {
+          if (d.accounts?.length) document.getElementById('accounts').innerHTML =
+            '可用账号：' + d.accounts.map((a) => `<code>${a}</code>`).join('、');
+        })
+        .catch(() => {});
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        err.textContent = '';
+        document.getElementById('submit').disabled = true;
+        try {
+          const res = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ username: document.getElementById('u').value.trim(), password: document.getElementById('p').value }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.message || '登录失败');
+          localStorage.setItem(KEY, data.token);
+          location.href = '/';
+        } catch (e2) {
+          err.textContent = e2.message;
+        } finally {
+          document.getElementById('submit').disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

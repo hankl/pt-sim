@@ -15,16 +15,26 @@ const price = (p) => (p / 100).toFixed(2);
 const p10 = (p) => (p / 10).toFixed(1);
 const hhmm = (i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`;
 
+const TOKEN_KEY = 'pt-token';
+const getToken = () => localStorage.getItem(TOKEN_KEY);
+
 async function api(path, body, method) {
   const res = await fetch(path, {
     method: method ?? (body ? 'POST' : 'GET'),
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  if (res.status === 401) {
+    localStorage.removeItem(TOKEN_KEY);
+    location.href = '/login.html';
+    throw new Error('unauthorized');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(data.message || 'request failed'), { data });
   return data;
 }
+
+if (!getToken()) location.href = '/login.html';
 
 const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null };
 
@@ -74,10 +84,28 @@ $('#reset').addEventListener('click', async () => {
   await boot();
 });
 
+function renderPending() {
+  const s = state.session;
+  const el0 = $('#pending');
+  if (!el0) return;
+  const bits = [];
+  if (s.phase === 'BASE' && s.pendingBase?.length) bits.push(`基荷待申报：${s.pendingBase.join('、')}`);
+  else if (s.phase !== 'DONE' && s.baseCleared && s.pendingDa?.length) bits.push(`日前待申报（出清现货前）：${s.pendingDa.join('、')}`);
+  el0.textContent = bits.join('　|　');
+  el0.style.display = bits.length ? '' : 'none';
+}
+
 async function boot() {
+  state.me = await api('/api/me');
   state.session = await api('/api/session');
   $('#role').value = state.session.role;
-  $('#user-name').textContent = `练习账号 · ${state.session.myTeamId}`;
+  $('#user-name').textContent = `${state.me?.user?.name ?? '账号'} · ${state.session.myTeamId}`;
+  $('#logout').onclick = async () => {
+    await api('/api/logout', {}).catch(() => {});
+    localStorage.removeItem(TOKEN_KEY);
+    location.href = '/login.html';
+  };
+  renderPending();
   const params = await api('/api/params');
   $('#side-anchor').innerHTML = '';
   if (params.myCostAnchor?.length) {
@@ -175,7 +203,11 @@ async function previewBase() {
 
 async function runBase() {
   if (!confirm('正式出清后将无法再修改基荷申报，继续？')) return;
-  const r = await api('/api/run/base', {});
+  let r = await api('/api/run/base', {});
+  if (r.ok === false && r.pending?.length) {
+    if (!confirm(`${r.message}\n\n仍要强制出清吗？未申报的账号将使用其默认申报。`)) return;
+    r = await api('/api/run/base', { force: true });
+  }
   $('#base-out').innerHTML = '';
   $('#base-out').append(
     el('div', { class: 'card' },
@@ -401,10 +433,17 @@ async function submitLoad(resourceId) {
 }
 
 async function runSpot() {
-  if (!confirm('将按你当前的申报出清现货并生成日账单，继续？')) return;
+  if (!confirm('将按当前全部申报出清现货并生成日账单，继续？')) return;
   const out = $('#da-out');
   out.innerHTML = '<p class="muted">出清中…</p>';
-  const r = await api('/api/run/spot', {});
+  let r = await api('/api/run/spot', {});
+  if (r.ok === false && r.pending?.length) {
+    if (!confirm(`${r.message}\n\n仍要强制出清吗？`)) {
+      out.innerHTML = '';
+      return;
+    }
+    r = await api('/api/run/spot', { force: true });
+  }
   out.innerHTML = '';
   out.append(
     el('div', { class: 'card' },

@@ -48,12 +48,14 @@
               <option value="RET">售电商（负荷1）</option>
             </select>
             <button id="reset" class="btn">重开一场</button>
-            <div class="user-chip"><span class="dot"></span><span id="user-name">练习账号 · GEN1</span></div>
+            <button id="logout" class="btn">退出</button>
+            <div class="user-chip"><span class="dot"></span><span id="user-name">—</span></div>
           </div>
         </header>
 
         <!-- 多页签条（对齐官方 tab strip） -->
         <div class="tabstrip" id="tabstrip"></div>
+        <div class="pending-bar" id="pending" style="display:none"></div>
 
         <div class="content">
           <!-- ① 集中竞价 -->

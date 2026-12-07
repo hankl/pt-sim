@@ -1,0 +1,496 @@
+/**
+ * 一场仿真：60 个主体共享一个市场，其中 N 个由人类账号控制，其余由机器人控制。
+ *
+ * 与单人版的关键差别：状态是**全局**的（一个市场），视图是**按账号过滤**的。
+ * 所有出清（基荷/现货/结算）都在同一个 Game 上跑一次，任何账号都能触发，
+ * 但会被「人类是否都已申报」的门槛拦住，避免 pc1 提前把 pc2 的申报清掉。
+ */
+import {
+  DEFAULT_BIDS,
+  MWH,
+  RESOURCES,
+  UNIT_TECH,
+  baseContractCurve,
+  buildCommitment,
+  clearBaseAuction,
+  clearSpot,
+  marginalCostYuanPerMwh,
+  mwh,
+  rollingContractCurve,
+  settleDay,
+  systemLoadMwh,
+  RollingMarket,
+  type ClearingResult,
+  type ContractLot,
+  type Declaration,
+  type GenBid,
+  type ResourceSettlementInput,
+  type RollingResource,
+  type RollingTrade,
+  type SettlementResult,
+  type SpotClearingResult,
+  type SpotUnit,
+} from '@pt/engine';
+import { assignTeams, type GameConfig, type UserConfig } from './config.js';
+
+export const INTERVALS = 96;
+export const TEAMS_PER_SIDE = 30;
+
+export const coalId = (i: number) => `煤机${i}`;
+export const gasId = (i: number) => `燃机${i}`;
+export const loadId = (i: number) => `负荷${i}`;
+
+export type Phase = 'BASE' | 'ROLLING' | 'DA' | 'DONE';
+
+export interface Team {
+  teamId: string;
+  role: 'GEN' | 'RET';
+  resources: string[];
+  /** 人类账号名；缺省为机器人 */
+  owner?: string;
+}
+
+export interface Human {
+  name: string;
+  teamId: string;
+  role: 'GEN' | 'RET';
+  resources: string[];
+}
+
+export interface Game {
+  id: string;
+  cfg: GameConfig;
+  teams: Team[];
+  teamById: Map<string, Team>;
+  humans: Human[];
+  humanByTeam: Map<string, string>;
+  declarations: Map<string, Declaration>;
+  genBids: Map<string, GenBid>;
+  loadPoints: Map<string, number[]>;
+  /** 人类显式提交过的资源（机器人自动视为已提交） */
+  submitted: Set<string>;
+  market: RollingMarket;
+  phase: Phase;
+  baseResult?: ClearingResult;
+  day?: DayResult;
+}
+
+export interface DayResult {
+  da: SpotClearingResult;
+  rt: SpotClearingResult;
+  settlement: SettlementResult;
+  ranking: {
+    gens: Array<{ teamId: string; owner?: string; profitCents: bigint; rank: number }>;
+    loads: Array<{ teamId: string; owner?: string; avgPriceYuan: number; rank: number }>;
+  };
+}
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const clampPrice10 = (yuan: number) =>
+  Math.min(8_000, Math.max(2_000, Math.round(Math.min(800, Math.max(200, yuan)) * 10)));
+
+export const perLoadRtMwh = systemLoadMwh().map((v) => v / TEAMS_PER_SIDE);
+export const rtLoadMw = perLoadRtMwh.map((v) => (v * TEAMS_PER_SIDE) / 0.25);
+
+// ───────────────────────── 机器人策略 ─────────────────────────
+
+export function botBaseDeclaration(resourceId: string, rand: () => number): Declaration {
+  const jitter = (base: number, pct: number) => base * (1 + (rand() * 2 - 1) * pct);
+  if (resourceId.startsWith('煤机')) {
+    const ends = [240, 330, 420, 510, 600];
+    const segments = ends.map((e, k) => {
+      const from = k === 0 ? 240 : ends[k - 1]!;
+      const weight = [0.9, 1.1, 1, 1, 1][k]!;
+      return {
+        qty: Math.round((RESOURCES.COAL.dayQuotaMwh / 5) * weight),
+        priceX10: clampPrice10(marginalCostYuanPerMwh('COAL', (from + e) / 2) * jitter(1.05, 0.05)),
+      };
+    });
+    for (let k = 1; k < segments.length; k++)
+      if (segments[k]!.priceX10 <= segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10 + 10;
+    return { resourceId, side: 'SELL', segments };
+  }
+  if (resourceId.startsWith('燃机')) {
+    const ends = [80, 160, 240, 320, 400];
+    const segments = ends.map((e, k) => {
+      const from = k === 0 ? 80 : ends[k - 1]!;
+      return { qty: 300, priceX10: clampPrice10(marginalCostYuanPerMwh('GAS', (from + e) / 2) * jitter(1.02, 0.04)) };
+    });
+    for (let k = 1; k < segments.length; k++)
+      if (segments[k]!.priceX10 <= segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10 + 10;
+    return { resourceId, side: 'SELL', segments };
+  }
+  const expectedSpot = 395 + rand() * 70;
+  const ratios = [0.35, 0.25, 0.2, 0.12, 0.08];
+  const segments = ratios.map((r, k) => ({
+    qty: Math.round(11_387.3 * (0.95 + rand() * 0.15) * r),
+    priceX10: clampPrice10(expectedSpot * (1.12 - k * 0.06)),
+  }));
+  for (let k = 1; k < segments.length; k++)
+    if (segments[k]!.priceX10 >= segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10 - 10;
+  return { resourceId, side: 'BUY', segments };
+}
+
+export function botGenBid(unitId: string, kind: 'COAL' | 'GAS', rand: () => number): GenBid {
+  const ends = kind === 'COAL' ? [240, 330, 420, 510, 600] : [80, 160, 240, 320, 400];
+  const segments = ends.map((e, k) => {
+    const from = k === 0 ? ends[0]! - (kind === 'COAL' ? 0 : 0) : ends[k - 1]!;
+    const mid = (from + e) / 2;
+    return { endMw: e, priceX10: clampPrice10(marginalCostYuanPerMwh(kind, mid) * (1 + rand() * 0.1)) };
+  });
+  for (let k = 1; k < segments.length; k++)
+    if (segments[k]!.priceX10 < segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10;
+  return { unitId, node: kind === 'COAL' ? 2 : 1, kind, segments };
+}
+
+// ───────────────────────── 装配 ─────────────────────────
+
+export function rollingResources(): RollingResource[] {
+  const out: RollingResource[] = [];
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    out.push({ resourceId: coalId(i), teamId: `GEN${i}`, kind: 'COAL' });
+    out.push({ resourceId: gasId(i), teamId: `GEN${i}`, kind: 'GAS' });
+    out.push({ resourceId: loadId(i), teamId: `RET${i}`, kind: 'LOAD' });
+  }
+  return out;
+}
+
+function emptyMarket(): RollingMarket {
+  return new RollingMarket({
+    sessionId: 'PRACTICE',
+    resources: rollingResources(),
+    publishedPosition: () => 0,
+    flipCooldownSec: 3,
+  });
+}
+
+export function createGame(cfg: GameConfig, seed = 20261206): Game {
+  const rand = mulberry32(seed);
+  const teams: Team[] = [];
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    teams.push({ teamId: `GEN${i}`, role: 'GEN', resources: [coalId(i), gasId(i)] });
+    teams.push({ teamId: `RET${i}`, role: 'RET', resources: [loadId(i)] });
+  }
+
+  const assigned = assignTeams(cfg);
+  const humans: Human[] = assigned.map((u: UserConfig & { team: string; role: 'GEN' | 'RET' }) => ({
+    name: u.name,
+    teamId: u.team,
+    role: u.role,
+    resources: teams.find((t) => t.teamId === u.team)!.resources,
+  }));
+  const humanByTeam = new Map(humans.map((h) => [h.teamId, h.name] as const));
+  for (const t of teams) {
+    const owner = humanByTeam.get(t.teamId);
+    if (owner) t.owner = owner;
+  }
+
+  const declarations = new Map<string, Declaration>();
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    declarations.set(coalId(i), botBaseDeclaration(coalId(i), rand));
+    declarations.set(gasId(i), botBaseDeclaration(gasId(i), rand));
+    declarations.set(loadId(i), botBaseDeclaration(loadId(i), rand));
+  }
+
+  const bidRand = mulberry32(seed + 11);
+  const genBids = new Map<string, GenBid>();
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    genBids.set(coalId(i), botGenBid(coalId(i), 'COAL', bidRand));
+    genBids.set(gasId(i), botGenBid(gasId(i), 'GAS', bidRand));
+  }
+
+  const loadPoints = new Map<string, number[]>();
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) loadPoints.set(loadId(i), perLoadRtMwh.map((v) => Math.round(v * 10) / 10));
+
+  // 人类机组默认给「公告默认报价」做起点（明显低于满发边际成本，不动它要吃亏）
+  for (const h of humans) {
+    for (const id of h.resources) {
+      const kind = id.startsWith('煤机') ? 'COAL' : id.startsWith('燃机') ? 'GAS' : null;
+      if (!kind) continue;
+      genBids.set(id, {
+        unitId: id,
+        node: kind === 'COAL' ? 2 : 1,
+        kind,
+        segments: DEFAULT_BIDS[kind].map((s) => ({ endMw: s.endMw, priceX10: s.priceX10 })),
+      });
+    }
+  }
+
+  return {
+    id: `G-${Date.now()}`,
+    cfg,
+    teams,
+    teamById: new Map(teams.map((t) => [t.teamId, t] as const)),
+    humans,
+    humanByTeam,
+    declarations,
+    genBids,
+    loadPoints,
+    submitted: new Set<string>(),
+    market: emptyMarket(),
+    phase: 'BASE',
+  };
+}
+
+/** 某阶段还没申报的人类账号 */
+export function pendingHumans(game: Game, stage: 'BASE' | 'DA'): string[] {
+  if (game.cfg.botAutoReady === false) return [];
+  return game.humans
+    .filter((h) => h.resources.some((r) => !game.submitted.has(`${stage}:${r}`)))
+    .map((h) => h.name);
+}
+
+export function markSubmitted(game: Game, stage: 'BASE' | 'DA', resourceId: string): void {
+  game.submitted.add(`${stage}:${resourceId}`);
+}
+
+// ───────────────────────── 各阶段 ─────────────────────────
+
+function baseLots(resourceId: string, base: ClearingResult): ContractLot[] {
+  const fill = base.fills.find((f) => f.resourceId === resourceId);
+  if (!fill) return [];
+  const curve = baseContractCurve(mwh(fill.qty));
+  const lots: ContractLot[] = [];
+  for (let i = 0; i < INTERVALS; i++) {
+    if (curve[i]! > 0) lots.push({ interval: i, qtyU: curve[i]!, priceC: fill.priceC, naturalSign: 1 });
+  }
+  return lots;
+}
+
+function rollingLots(resourceId: string, trades: RollingTrade[], kind: 'COAL' | 'GAS' | 'LOAD'): ContractLot[] {
+  const lots: ContractLot[] = [];
+  const naturalIsBuy = kind === 'LOAD';
+  for (const tr of trades) {
+    const isBuyer = tr.buyResourceId === resourceId;
+    const isSeller = tr.sellResourceId === resourceId;
+    if (!isBuyer && !isSeller) continue;
+    const naturalSign: 1 | -1 = (naturalIsBuy && isBuyer) || (!naturalIsBuy && isSeller) ? 1 : -1;
+    const curve = rollingContractCurve(mwh(tr.qty), tr.blockNo);
+    for (let i = 0; i < INTERVALS; i++) {
+      if (curve[i]! > 0) lots.push({ interval: i, qtyU: curve[i]!, priceC: tr.priceC, naturalSign });
+    }
+  }
+  return lots;
+}
+
+export function runBase(game: Game): ClearingResult {
+  const quota: Record<string, number> = {};
+  for (const d of game.declarations.values()) {
+    quota[d.resourceId] = d.resourceId.startsWith('煤机')
+      ? RESOURCES.COAL.dayQuotaMwh
+      : d.resourceId.startsWith('燃机')
+        ? RESOURCES.GAS.dayQuotaMwh
+        : RESOURCES.LOAD.dayQuotaMwh;
+  }
+  game.baseResult = clearBaseAuction({ declarations: [...game.declarations.values()], quotaRemainingMwh: quota });
+  startRolling(game);
+  return game.baseResult;
+}
+
+export function startRolling(game: Game, seed = 7): void {
+  const rand = mulberry32(seed);
+  const base = game.baseResult!;
+  const fillOf = new Map(base.fills.map((f) => [f.resourceId, f.qty]));
+
+  const market = new RollingMarket({
+    sessionId: 'PRACTICE',
+    resources: rollingResources(),
+    // 基荷合约全天均分 → 单个四小时标的的已发布净仓位 = 全天成交 / 6
+    publishedPosition: (resourceId) => {
+      const day = fillOf.get(resourceId) ?? 0;
+      return mwh(Math.round((day * 16) / INTERVALS));
+    },
+    flipCooldownSec: 3,
+  });
+
+  const now = Date.now();
+  for (let block = 0; block < 6; block++) {
+    for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+      const team = `GEN${i}`;
+      if (game.humanByTeam.has(team)) continue; // 人类队伍自己下单
+      const spot = 385 + rand() * 50;
+      const flips = i % 5 === 0 && block >= 2;
+      if (flips) {
+        try {
+          market.flipDirection(team, block, now + block * 1000 + i);
+        } catch {
+          /* 冷却中 */
+        }
+      }
+      for (const unitId of [coalId(i), gasId(i)]) {
+        try {
+          market.submit({
+            resourceId: unitId,
+            blockNo: block,
+            priceX10: clampPrice10(spot * (flips ? 0.95 : 1 + (rand() - 0.5) * 0.04)),
+            qty: 10 + Math.floor(rand() * 16),
+            nowMs: now + block * 1000 + i,
+          });
+        } catch {
+          /* 额度不足 */
+        }
+      }
+    }
+    for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+      const team = `RET${i}`;
+      if (game.humanByTeam.has(team)) continue;
+      const spot = 385 + rand() * 50;
+      try {
+        market.submit({
+          resourceId: loadId(i),
+          blockNo: block,
+          priceX10: clampPrice10(spot),
+          qty: 20 + Math.floor(rand() * 25),
+          nowMs: now + 500 + block * 1000 + i,
+        });
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
+  game.market = market;
+  game.phase = 'ROLLING';
+}
+
+export function buildFleet(): { units: SpotUnit[]; bids: GenBid[] } {
+  const units: SpotUnit[] = [];
+  const bids: GenBid[] = [];
+  for (const kind of ['COAL', 'GAS'] as const) {
+    const t = UNIT_TECH[kind];
+    const node = kind === 'COAL' ? 2 : 1;
+    for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+      const unitId = kind === 'COAL' ? coalId(i) : gasId(i);
+      units.push({
+        unitId,
+        node,
+        kind,
+        minMw: t.minMw,
+        maxMw: t.maxMw,
+        rampUpMwPerInterval: t.rampUpMwPerMin * 15,
+        rampDownMwPerInterval: t.rampDownMwPerMin * 15,
+        minUpIntervals: t.minUpMin / 15,
+        minDownIntervals: t.minDownMin / 15,
+        startupCostYuan: t.startupCostYuan,
+        initialOn: kind === 'COAL',
+        initialMw: kind === 'COAL' ? 240 : 0,
+        initialElapsedIntervals: t.minUpMin / 15,
+        compensationYuan: t.startupCostYuan,
+      });
+      bids.push({
+        unitId,
+        node,
+        kind,
+        segments: DEFAULT_BIDS[kind].map((s) => ({ endMw: s.endMw, priceX10: s.priceX10 })),
+      });
+    }
+  }
+  return { units, bids };
+}
+
+export function runDay(game: Game): DayResult {
+  const base = game.baseResult!;
+  const { units, bids } = buildFleet();
+  const effectiveBids = bids.map((b) => game.genBids.get(b.unitId) ?? b);
+
+  const daLoadMwh = new Array<number>(INTERVALS).fill(0);
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    const pts = game.loadPoints.get(loadId(i))!;
+    for (let t = 0; t < INTERVALS; t++) daLoadMwh[t]! += pts[t]!;
+  }
+  const daLoadMw = daLoadMwh.map((v) => v / 0.25);
+
+  const commitment = buildCommitment(units, effectiveBids, daLoadMw, {});
+  const da = clearSpot(units, effectiveBids, daLoadMw, { commitment });
+  const rt = clearSpot(units, effectiveBids, rtLoadMw, { commitment });
+  const trades = game.market.trades();
+
+  const genInputs = (kind: 'COAL' | 'GAS'): ResourceSettlementInput[] => {
+    const out: ResourceSettlementInput[] = [];
+    for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+      const unitId = kind === 'COAL' ? coalId(i) : gasId(i);
+      const unit = units.find((u) => u.unitId === unitId)!;
+      out.push({
+        resourceId: unitId,
+        teamId: `GEN${i}`,
+        kind,
+        node: unit.node,
+        contracts: [...baseLots(unitId, base), ...rollingLots(unitId, trades, kind)],
+        daU: da.intervals.map((iv) => mwh((iv.outputMw[unitId] ?? 0) * 0.25)),
+        rtU: rt.intervals.map((iv) => mwh((iv.outputMw[unitId] ?? 0) * 0.25)),
+        daNodePriceC: da.intervals.map((iv) => iv.nodePriceC[unit.node] ?? 0),
+        daUniformPriceC: da.intervals.map((iv) => iv.uniformPriceC),
+        rtNodePriceC: rt.intervals.map((iv) => iv.nodePriceC[unit.node] ?? 0),
+        rtUniformPriceC: rt.intervals.map((iv) => iv.uniformPriceC),
+        startupCount: da.startups[unitId] ?? 0,
+      });
+    }
+    return out;
+  };
+
+  const loadInputs: ResourceSettlementInput[] = [];
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    const id = loadId(i);
+    const pts = game.loadPoints.get(id)!;
+    loadInputs.push({
+      resourceId: id,
+      teamId: `RET${i}`,
+      kind: 'LOAD',
+      node: 3,
+      contracts: [...baseLots(id, base), ...rollingLots(id, trades, 'LOAD')],
+      daU: pts.map((v) => mwh(v)),
+      rtU: perLoadRtMwh.map((v) => mwh(v)),
+      daNodePriceC: da.intervals.map((iv) => iv.uniformPriceC),
+      daUniformPriceC: da.intervals.map((iv) => iv.uniformPriceC),
+      rtNodePriceC: rt.intervals.map((iv) => iv.uniformPriceC),
+      rtUniformPriceC: rt.intervals.map((iv) => iv.uniformPriceC),
+      startupCount: 0,
+    });
+  }
+
+  const settlement = settleDay([...genInputs('COAL'), ...genInputs('GAS'), ...loadInputs]);
+
+  const genTeams = new Map<string, bigint>();
+  for (const b of settlement.bills) {
+    if (b.kind === 'LOAD') continue;
+    genTeams.set(b.teamId, (genTeams.get(b.teamId) ?? 0n) + (b.totals.operatingProfitCents ?? 0n));
+  }
+  const loadTeams = new Map<string, { cost: bigint; mwh: number }>();
+  for (const b of settlement.bills) {
+    if (b.kind !== 'LOAD') continue;
+    const cur = loadTeams.get(b.teamId) ?? { cost: 0n, mwh: 0 };
+    loadTeams.set(b.teamId, { cost: cur.cost + (b.totals.netPurchaseCostCents ?? 0n), mwh: cur.mwh + b.totals.rtDayMwh });
+  }
+
+  const gens = [...genTeams.entries()]
+    .map(([teamId, profitCents]) => ({
+      teamId,
+      ...(game.humanByTeam.has(teamId) ? { owner: game.humanByTeam.get(teamId)! } : {}),
+      profitCents,
+      rank: 0,
+    }))
+    .sort((a, b) => (b.profitCents > a.profitCents ? 1 : -1))
+    .map((x, i) => ({ ...x, rank: i + 1 }));
+
+  const loads = [...loadTeams.entries()]
+    .map(([teamId, v]) => ({
+      teamId,
+      ...(game.humanByTeam.has(teamId) ? { owner: game.humanByTeam.get(teamId)! } : {}),
+      avgPriceYuan: v.mwh > 0 ? Number(v.cost) / 100 / v.mwh : 0,
+      rank: 0,
+    }))
+    .sort((a, b) => a.avgPriceYuan - b.avgPriceYuan)
+    .map((x, i) => ({ ...x, rank: i + 1 }));
+
+  game.phase = 'DONE';
+  game.day = { da, rt, settlement, ranking: { gens, loads } };
+  return game.day;
+}

@@ -195,3 +195,9 @@ input.bad { border-color: var(--sell); }
   .brand-text, .nav-item span:not(.ico), .side-foot { display: none; }
   .nav-item { justify-content: center; }
 }
+
+.pending-bar {
+  padding: 7px 20px; background: rgba(255, 180, 84, .1);
+  border-bottom: 1px solid rgba(255, 180, 84, .25);
+  color: var(--warn); font-size: 12px;
+}
