@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,13 +23,35 @@ export interface GameConfig {
   botAutoReady: boolean;
 }
 
+function configPath(): string {
+  return join(__dirname, '..', 'config', 'game.json');
+}
+
 function readConfigFile(): Partial<GameConfig> {
   try {
-    const raw = readFileSync(join(__dirname, '..', 'config', 'game.json'), 'utf8');
+    const raw = readFileSync(configPath(), 'utf8');
     return JSON.parse(raw) as Partial<GameConfig>;
   } catch {
     return {};
   }
+}
+
+/** 把账号列表与场次参数写回 config/game.json（设置页保存用） */
+export function saveGameConfig(cfg: GameConfig): void {
+  const body: Record<string, unknown> = {
+    totalTeams: cfg.totalTeams,
+    genTeams: cfg.genTeams,
+    retTeams: cfg.retTeams,
+    defaultPassword: cfg.defaultPassword,
+    botAutoReady: cfg.botAutoReady,
+    users: cfg.users.map((u) => ({
+      name: u.name,
+      ...(u.team ? { team: u.team } : {}),
+      ...(u.role ? { role: u.role } : {}),
+      ...(u.password ? { password: u.password } : {}),
+    })),
+  };
+  writeFileSync(configPath(), JSON.stringify(body, null, 2) + '\n');
 }
 
 /**
@@ -68,24 +90,29 @@ export function loadGameConfig(): GameConfig {
 export function assignTeams(cfg: GameConfig): Array<UserConfig & { team: string; role: 'GEN' | 'RET' }> {
   const genPool = Array.from({ length: cfg.genTeams }, (_, i) => `GEN${i + 1}`);
   const retPool = Array.from({ length: cfg.retTeams }, (_, i) => `RET${i + 1}`);
+  // 显式指定的队伍先占位，避免自动分配把别人的位置抢走
   const used = new Set<string>();
-  const out: Array<UserConfig & { team: string; role: 'GEN' | 'RET' }> = [];
+  for (const u of cfg.users) if (u.team) used.add(u.team);
 
-  for (const u of cfg.users) {
+  const genCount = cfg.users.filter((u) => u.role === 'GEN').length;
+  const retCount = cfg.users.filter((u) => u.role === 'RET').length;
+  if (genCount > cfg.genTeams) throw new Error(`发电商账号 ${genCount} 个，超过 ${cfg.genTeams} 支队伍`);
+  if (retCount > cfg.retTeams) throw new Error(`售电商账号 ${retCount} 个，超过 ${cfg.retTeams} 支队伍`);
+
+  return cfg.users.map((u) => {
     if (u.team) {
       const role: 'GEN' | 'RET' = u.role ?? (u.team.startsWith('GEN') ? 'GEN' : 'RET');
-      used.add(u.team);
-      out.push({ ...u, team: u.team, role });
+      return { ...u, team: u.team, role };
     }
-  }
-  // 自动分配：优先 GEN，GEN 满了再 RET
-  for (const u of cfg.users) {
-    if (u.team) continue;
-    const pool = genPool.find((t) => !used.has(t)) ? genPool : retPool;
-    const team = pool.find((t) => !used.has(t));
+    // 自动分配：按账号声明的角色优先取对应侧队伍，一侧满了再取另一侧
+    const order = u.role === 'RET' ? [retPool, genPool] : u.role === 'GEN' ? [genPool, retPool] : [genPool, retPool];
+    let team: string | undefined;
+    for (const pool of order) {
+      team = pool.find((t) => !used.has(t));
+      if (team) break;
+    }
     if (!team) throw new Error('人类账号数量超过队伍总数');
     used.add(team);
-    out.push({ ...u, team, role: team.startsWith('GEN') ? 'GEN' : 'RET' });
-  }
-  return out;
+    return { ...u, team, role: team.startsWith('GEN') ? 'GEN' : 'RET' } as UserConfig & { team: string; role: 'GEN' | 'RET' };
+  });
 }

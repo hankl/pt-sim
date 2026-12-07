@@ -60,6 +60,7 @@ body {
   border-left-color: var(--accent);
 }
 .nav-item .ico { width: 14px; text-align: center; opacity: .9; }
+a.nav-item { text-decoration: none; }
 .side-foot { margin-top: auto; padding: 14px 16px; border-top: 1px solid var(--border-soft); }
 
 /* ───────── 主区 ───────── */

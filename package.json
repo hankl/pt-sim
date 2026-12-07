@@ -9,7 +9,7 @@
     "test:watch": "pnpm -r --filter @pt/engine test:watch",
     "api": "pnpm --filter @pt/api start",
     "api:dev": "pnpm --filter @pt/api dev",
-    "typecheck": "pnpm -r exec tsc --noEmit"
+    "typecheck": "pnpm -r --filter './packages/*' --filter './services/*' exec tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

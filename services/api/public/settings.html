@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>比赛设置 · 电力交易练习台</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark">⚡</span>
+          <span class="brand-text">电力交易练习台</span>
+        </div>
+
+        <div class="nav-group-title">交易</div>
+        <a class="nav-item" href="/">
+          <span class="ico">▤</span><span>返回练习台</span>
+        </a>
+
+        <div class="nav-group-title">管理</div>
+        <a class="nav-item active" href="/settings.html">
+          <span class="ico">⚙</span><span>比赛设置</span>
+        </a>
+
+        <div class="side-foot">
+          <div class="muted small">当前场次</div>
+          <div class="small" id="side-phase">—</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="crumbs" id="crumbs">首页 / 设置 / 比赛设置</div>
+          <div class="top-right">
+            <span id="phase" class="badge">—</span>
+            <button id="reset-view" class="btn ghost">重新加载</button>
+            <button id="logout" class="btn">退出</button>
+            <div class="user-chip"><span class="dot"></span><span id="user-name">—</span></div>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="page active">
+            <div class="page-head">
+              <h2>比赛设置</h2>
+              <div class="page-tools">
+                <span class="hint-inline">总主体 60 个 = 真实用户 + 机器人</span>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">主体规模</div>
+              <div class="card">
+                <div class="row">
+                  <div class="actions">
+                    <label for="real-users" class="muted">真实用户数量</label>
+                    <input id="real-users" type="number" min="1" step="1" value="3" />
+                    <span class="muted">→ 机器人 <b id="agents" class="ok">57</b> 个</span>
+                  </div>
+                  <div class="actions">
+                    <span class="muted">发电商 <b id="gen-count">0</b> / <span id="gen-cap">30</span></span>
+                    <span class="muted">售电商 <b id="ret-count">0</b> / <span id="ret-cap">30</span></span>
+                  </div>
+                </div>
+                <p class="hint" style="margin:10px 0 0">
+                  机器人数量 = 总主体数量 − 真实用户数量，由系统自动控制（其余队伍不再受人类干预）。
+                  调整数量会同步增删下方的账号行。
+                </p>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">真实用户账号</div>
+              <div class="row" style="margin-bottom:10px">
+                <div class="actions">
+                  <button id="add-user" class="btn ghost">＋ 添加真实用户</button>
+                  <span class="muted small">默认口令 <code id="default-password">Jsf@2026</code>（留空即用默认口令）</span>
+                </div>
+                <div class="actions">
+                  <label for="default-password-input" class="muted small">统一口令</label>
+                  <input id="default-password-input" type="text" style="width:140px;text-align:left" />
+                </div>
+              </div>
+
+              <table>
+                <thead>
+                  <tr>
+                    <th>账号</th>
+                    <th>角色</th>
+                    <th>队伍</th>
+                    <th>口令</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="user-rows"></tbody>
+              </table>
+
+              <p class="hint" style="margin:12px 0 0">
+                保存后会以新配置重开场次（当前申报、成交与账单清空）；被删除的账号会立即失效。
+                角色决定自动分配的队伍：发电商取 GEN1~GEN30，售电商取 RET1~RET30。
+              </p>
+
+              <div class="actions" style="margin-top:14px">
+                <button id="save" class="btn primary">保存并应用</button>
+                <span id="save-msg" class="small"></span>
+              </div>
+              <div id="violations"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="/settings.js"></script>
+  </body>
+</html>

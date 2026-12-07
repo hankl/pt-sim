@@ -12,7 +12,7 @@ import {
   type Declaration,
   type GenBid,
 } from '@pt/engine';
-import { loadGameConfig } from './config.js';
+import { assignTeams, loadGameConfig, saveGameConfig, type GameConfig, type UserConfig } from './config.js';
 import { Auth } from './auth.js';
 import {
   INTERVALS,
@@ -32,20 +32,31 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = Fastify({ logger: false });
 
 // ───────────────────────── 启动配置 ─────────────────────────
-const cfg = loadGameConfig();
-const auth = new Auth(
-  cfg.users.map((u) => ({ name: u.name, password: u.password ?? cfg.defaultPassword })),
-);
+let cfg: GameConfig = loadGameConfig();
+let auth = new Auth(cfg.users.map((u) => ({ name: u.name, password: u.password ?? cfg.defaultPassword })));
 let game: Game = createGame(cfg);
+
+function logStartup(): void {
+  const humanCount = game.humans.length;
+  console.log(
+    `人类账号 ${humanCount} 个：${game.humans.map((h) => `${h.name}(${h.teamId})`).join('、')}；` +
+      `机器人 ${game.teams.length - humanCount} 个；默认口令 ${cfg.defaultPassword}`,
+  );
+}
 
 if (auth.list().length === 0) {
   throw new Error('没有任何人类账号，请检查 config/game.json 或 PT_USERS');
 }
-const humanCount = game.humans.length;
-console.log(
-  `人类账号 ${humanCount} 个：${game.humans.map((h) => `${h.name}(${h.teamId})`).join('、')}；` +
-    `机器人 ${game.teams.length - humanCount} 个；默认口令 ${cfg.defaultPassword}`,
-);
+logStartup();
+
+/** 应用新配置：重建账号表与整场状态（市场状态在内存里，等同于重开一场） */
+function applyConfig(next: GameConfig): void {
+  assignTeams(next); // 容量校验，失败时抛错且不改动当前状态
+  cfg = next;
+  auth = new Auth(cfg.users.map((u) => ({ name: u.name, password: u.password ?? cfg.defaultPassword })));
+  game = createGame(cfg);
+  logStartup();
+}
 
 // ───────────────────────── 工具 ─────────────────────────
 function jsonSafe<T>(v: T): unknown {
@@ -114,7 +125,7 @@ app.get('/api/me', async (req) => {
   const name = auth.whoami(tokenOf(req));
   const human = game.humans.find((h) => h.name === name);
   if (!human) return { authenticated: false, accounts: auth.list() };
-  return jsonSafe({ authenticated: true, user: human });
+  return jsonSafe({ authenticated: true, user: human, accounts: auth.list() });
 });
 
 // ───────────────────────── 场次 ─────────────────────────
@@ -141,6 +152,87 @@ app.post('/api/game/reset', async (req) => {
   game = createGame(cfg);
   return { ok: true, gameId: game.id };
 });
+
+// ───────────────────────── 设置（真实用户 / 机器人） ─────────────────────────
+const NAME_RE = /^[\w\u4e00-\u9fa5.@-]{1,32}$/;
+
+function settingsView() {
+  const assigned = assignTeams(cfg);
+  return {
+    totalTeams: cfg.totalTeams,
+    genTeams: cfg.genTeams,
+    retTeams: cfg.retTeams,
+    defaultPassword: cfg.defaultPassword,
+    realUsers: assigned.length,
+    agents: Math.max(0, cfg.totalTeams - assigned.length),
+    phase: game.phase,
+    envOverride: Boolean(process.env.PT_USERS),
+    users: assigned.map((u) => ({
+      name: u.name,
+      role: u.role,
+      team: u.team,
+      customPassword: Boolean(u.password && u.password !== cfg.defaultPassword),
+    })),
+  };
+}
+
+app.get('/api/settings', async (req) => {
+  requireHuman(req);
+  return settingsView();
+});
+
+app.put<{ Body: { users?: Array<{ name?: string; role?: string; password?: string | null }>; defaultPassword?: string } }>(
+  '/api/settings',
+  async (req) => {
+    requireHuman(req);
+    const me = auth.whoami(tokenOf(req))!;
+    const body = req.body ?? {};
+    const rawUsers = Array.isArray(body.users) ? body.users : [];
+    const violations: Array<{ code: string; message: string }> = [];
+
+    const defaultPassword = (body.defaultPassword ?? cfg.defaultPassword).trim();
+    if (defaultPassword.length < 4) violations.push({ code: 'PASSWORD_TOO_SHORT', message: '统一口令至少 4 位' });
+
+    const users: UserConfig[] = [];
+    const seen = new Set<string>();
+    const prevPassword = new Map(cfg.users.map((u) => [u.name, u.password] as const));
+    for (const [i, u] of rawUsers.entries()) {
+      const name = String(u?.name ?? '').trim();
+      if (!name) return { ok: false, violations: [{ code: 'NAME_REQUIRED', message: `第 ${i + 1} 个账号缺少名称` }] };
+      if (!NAME_RE.test(name)) violations.push({ code: 'NAME_INVALID', message: `账号「${name}」只能含字母、数字、下划线、中文、@ 和 -，长度 1~32` });
+      if (seen.has(name)) violations.push({ code: 'NAME_DUPLICATE', message: `账号「${name}」重复` });
+      seen.add(name);
+      const role = u?.role === 'RET' ? 'RET' : u?.role === 'GEN' ? 'GEN' : undefined;
+      if (!role) violations.push({ code: 'ROLE_INVALID', message: `账号「${name}」须选择发电商或售电商` });
+      const rawPassword = u?.password;
+      const password = rawPassword == null ? '' : String(rawPassword).trim();
+      // 留空表示沿用该账号此前的口令；显式传 null 表示恢复统一默认口令
+      const keep = rawPassword === null ? undefined : password || prevPassword.get(name) || undefined;
+      users.push({ name, ...(role ? { role } : {}), ...(keep ? { password: keep } : {}) });
+    }
+
+    if (users.length === 0) violations.push({ code: 'NO_USERS', message: '至少保留 1 个真实用户' });
+    if (!seen.has(me)) violations.push({ code: 'SELF_REMOVED', message: `不能删除或改名当前登录账号「${me}」` });
+    if (users.length > cfg.totalTeams) {
+      violations.push({ code: 'TOO_MANY_USERS', message: `真实用户 ${users.length} 个，超过总主体 ${cfg.totalTeams} 个` });
+    }
+    const genCount = users.filter((u) => u.role === 'GEN').length;
+    const retCount = users.filter((u) => u.role === 'RET').length;
+    if (genCount > cfg.genTeams) violations.push({ code: 'GEN_FULL', message: `发电商 ${genCount} 个，超过 ${cfg.genTeams} 支队伍` });
+    if (retCount > cfg.retTeams) violations.push({ code: 'RET_FULL', message: `售电商 ${retCount} 个，超过 ${cfg.retTeams} 支队伍` });
+    if (violations.length > 0) return { ok: false, violations };
+
+    const next: GameConfig = { ...cfg, defaultPassword, users };
+    try {
+      assignTeams(next);
+    } catch (e) {
+      return { ok: false, violations: [{ code: 'ASSIGN_FAILED', message: (e as Error).message }] };
+    }
+    saveGameConfig(next);
+    applyConfig(next);
+    return { ok: true, restarted: true, ...settingsView() };
+  },
+);
 
 // ───────────────────────── 基荷 ─────────────────────────
 app.get('/api/base/my', async (req) => {
