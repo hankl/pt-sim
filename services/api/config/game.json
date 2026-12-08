@@ -3,9 +3,11 @@
   "genTeams": 30,
   "retTeams": 30,
   "defaultPassword": "Jsf@2026",
+  "botAutoReady": true,
   "users": [
-    { "name": "pc1", "team": "GEN1" },
-    { "name": "pc2", "team": "GEN2" },
-    { "name": "pc3", "team": "RET1" }
+    {
+      "name": "pc3",
+      "role": "RET"
+    }
   ]
 }
