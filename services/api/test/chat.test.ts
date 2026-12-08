@@ -313,3 +313,105 @@ describe('AI 交易顾问 —— SSE 流式输出', () => {
     expect(appJs).toContain('getReader');
   });
 });
+
+describe('AI 交易顾问 —— SQLite 聊天持久化', () => {
+  async function chatOnce(app: ReturnType<typeof buildApp>, token: string, message: string) {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/chat',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message },
+    });
+    expect(res.json().ok).toBe(true);
+  }
+
+  it('问答写入 SQLite，刷新页面后可从 history 恢复', async () => {
+    const state = createAppState(makeConfig());
+    state.chat = fakeAgent();
+    const app = buildApp(state);
+    const token = await login(app);
+
+    await chatOnce(app, token, '现在怎么报价？');
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/chat/history',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const messages = res.json().messages as Array<{ role: string; content: string }>;
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(messages[0]!.content).toBe('现在怎么报价？');
+    expect(messages[1]!.content).toContain('测试回复');
+  });
+
+  it('清空对话会同时删除落库记录', async () => {
+    const state = createAppState(makeConfig());
+    state.chat = fakeAgent();
+    const app = buildApp(state);
+    const token = await login(app);
+    await chatOnce(app, token, '你好');
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/chat',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { reset: true },
+    });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/chat/history',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.json().messages).toEqual([]);
+  });
+
+  it('服务重启后仍能读到同一个数据库里的历史', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { ChatStore } = await import('../src/chatStore.js');
+
+    const dir = mkdtempSync(join(tmpdir(), 'pt-chat-'));
+    const dbPath = join(dir, 'chat.sqlite');
+    try {
+      const store1 = new ChatStore({ path: dbPath });
+      const state1 = createAppState(makeConfig(), { chatStore: store1 });
+      state1.chat = fakeAgent();
+      const app1 = buildApp(state1);
+      const token1 = await login(app1);
+      await chatOnce(app1, token1, '重启前的提问');
+      store1.close();
+
+      const store2 = new ChatStore({ path: dbPath });
+      const app2 = buildApp(createAppState(makeConfig(), { chatStore: store2 }));
+      const token2 = await login(app2);
+      const res = await app2.inject({
+        method: 'GET',
+        url: '/api/chat/history',
+        headers: { authorization: `Bearer ${token2}` },
+      });
+      const messages = res.json().messages as Array<{ role: string; content: string }>;
+      expect(messages).toHaveLength(2);
+      expect(messages[0]!.content).toBe('重启前的提问');
+      store2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('前端已接入历史恢复，且基荷页的提交与出清已分离', async () => {
+    const index = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+    const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+    expect(index).not.toContain('id="base-run" class="btn primary">提交并出清');
+    expect(index).toContain('id="base-run" class="btn primary">出清');
+    expect(index).toContain('id="base-submit-all"');
+    expect(appJs).toContain('/api/chat/history');
+    expect(appJs).toContain('restoreAiHistory');
+    expect(appJs).toContain('submitAllBase');
+    expect(index).toContain('id="roll-run" class="btn primary" disabled>出清');
+    expect(index).toContain('id="da-run" class="btn primary">出清');
+    expect(index).not.toContain('提交并出清现货');
+    expect(appJs).toContain('/api/run/rolling');
+    expect(appJs).toContain('runRollingMarket');
+    expect(appJs).toContain('r.ranking?.gens');
+  });
+});

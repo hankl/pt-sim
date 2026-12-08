@@ -9,6 +9,7 @@ import {
   type ResourceLoader,
 } from '@earendil-works/pi-coding-agent';
 import { SYSTEM_PROMPT, type ChatAgent, type ChatStreamEvent } from './chatContext.js';
+import type { ChatStore } from './chatStore.js';
 
 /**
  * 基于 pi coding agent SDK 的对话引擎。
@@ -74,7 +75,8 @@ async function withTimeout<T>(task: Promise<T>, onTimeout: () => void, ms: numbe
   }
 }
 
-export function createPiChatAgent(): ChatAgent {
+export function createPiChatAgent(store?: ChatStore): ChatAgent {
+  // 没有注入持久化存储时退回进程内历史（主要方便独立调用/测试）
   const histories = new Map<string, Turn[]>();
   let runtimePromise: Promise<ModelRuntime> | null = null;
   let modelPromise: Promise<Awaited<ReturnType<ModelRuntime['getAvailable']>>[number]> | null = null;
@@ -135,8 +137,7 @@ export function createPiChatAgent(): ChatAgent {
     onEvent?: (event: ChatStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<string> {
-    const history = histories.get(userName) ?? [];
-    const recent = history.slice(-MAX_HISTORY_TURNS);
+    const recent = store ? store.recentTurns(userName, MAX_HISTORY_TURNS) : (histories.get(userName) ?? []).slice(-MAX_HISTORY_TURNS);
     const historyBlock = recent.length
       ? `【最近对话】\n${recent.map((t) => `用户：${t.question}\n助手：${t.answer}`).join('\n\n')}\n\n`
       : '';
@@ -163,10 +164,13 @@ export function createPiChatAgent(): ChatAgent {
       await withTimeout(session.prompt(historyBlock + prompt), abort, CHAT_TIMEOUT_MS);
       const reply = session.getLastAssistantText()?.trim() || streamedAnswer.trim();
       if (!reply) throw new Error('AI 未返回内容');
-      histories.set(
-        userName,
-        [...history, { question: question ?? '', answer: reply }].slice(-MAX_HISTORY_TURNS),
-      );
+      // 有持久化存储时由接口层统一落库，避免重复写；内存模式仍然自己记
+      if (!store) {
+        histories.set(
+          userName,
+          [...(histories.get(userName) ?? []), { question: question ?? '', answer: reply }].slice(-MAX_HISTORY_TURNS),
+        );
+      }
       return reply;
     } catch (err) {
       throw new Error(safeError(err));
@@ -188,10 +192,12 @@ export function createPiChatAgent(): ChatAgent {
 
     async reset(userName) {
       histories.delete(userName);
+      store?.clear(userName);
     },
 
     dispose() {
       histories.clear();
+      store?.clearAll();
     },
   };
 }

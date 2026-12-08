@@ -9,6 +9,7 @@ export type RuleErrorCode =
   | 'QUOTA_EXCEEDED'
   | 'DIRECTION_LOCKED'
   | 'SESSION_NOT_OPEN'
+  | 'PHASE_INVALID'
   | 'SIDE_MISMATCH'
   | 'SELF_TRADE'
   // 滚动撮合单笔订单

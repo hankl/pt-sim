@@ -71,7 +71,7 @@
               <div class="page-tools">
                 <span class="hint-inline">边际统一出清价 =（购方边际价 + 售方边际价）÷ 2</span>
                 <button id="base-preview" class="btn ghost">预览出清</button>
-                <button id="base-run" class="btn primary">提交并出清 →</button>
+                <button id="base-run" class="btn primary">出清</button>
               </div>
             </div>
             <div class="panel">
@@ -80,6 +80,15 @@
                 卖价严格递增、买价严格递减；每资源 1~5 段，合计 ≥2 MWh，电量步长 1 MWh，价格 200~800 元/MWh（步长 0.1）。
               </p>
               <div id="base-form"></div>
+              <div class="card" id="base-submit">
+                <div class="row">
+                  <div>
+                    <b>申报提交</b>
+                    <div class="muted small">填写完各资源量价后在这里提交申报；上方「出清」只负责出清，不会提交申报。</div>
+                  </div>
+                  <button id="base-submit-all" class="btn primary">提交全部资源申报</button>
+                </div>
+              </div>
               <div id="base-out" class="out"></div>
             </div>
           </section>
@@ -92,12 +101,14 @@
                 <div id="block-picker" class="blocks"></div>
                 <button id="roll-flip" class="btn ghost">切换买卖方向</button>
                 <button id="roll-refresh" class="btn">刷新盘口</button>
+                <button id="roll-run" class="btn primary" disabled>出清</button>
               </div>
             </div>
             <div class="panel">
               <div class="panel-title">分时段交易盘口</div>
               <p class="hint">
-                价格优先、时间优先、<b>在簿价成交</b>（成交价 = 被动挂单价）。换向后本标的原方向挂单全部撤销，已成交保留。
+                价格优先、时间优先、<b>在簿价成交</b>（成交价 = 被动挂单价）。换向后本标的原方向挂单全部撤销，已成交保留。<br />
+                「出清」会撤销全部未成交挂单（已成交保留），结束滚动撮合并进入日前申报。
               </p>
               <div class="cols">
                 <div class="col">
@@ -121,7 +132,7 @@
             <div class="page-head">
               <h2>现货申报与结果</h2>
               <div class="page-tools">
-                <button id="da-run" class="btn primary">提交并出清现货 →</button>
+                <button id="da-run" class="btn primary">出清</button>
               </div>
             </div>
             <div class="panel">

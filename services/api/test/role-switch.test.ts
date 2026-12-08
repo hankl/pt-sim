@@ -203,3 +203,41 @@ describe('角色切换 —— 出清后的服务端计算视图', () => {
     expect(bookRet.quotas.every((q: { resourceId: string }) => q.resourceId.startsWith('负荷'))).toBe(true);
   });
 });
+describe('滚动出清与结算视图', () => {
+  it('滚动出清会关闭盘口并进入日前，结算接口返回本人可见的完整排名', async () => {
+    const s = await setup();
+    const token = await s.login('pc1');
+
+    // 基荷未出清时不允许滚动出清
+    const early = await s.post('/api/run/rolling', {}, token);
+    expect(early.status).toBe(400);
+    expect(early.body.violations[0].code).toBe('PHASE_INVALID');
+
+    expect((await s.post('/api/run/base', { force: true }, token)).body.ok).toBe(true);
+    expect((await s.get('/api/session', token)).phase).toBe('ROLLING');
+
+    const roll = await s.post('/api/run/rolling', {}, token);
+    expect(roll.body.ok).toBe(true);
+    expect(roll.body.phase).toBe('DA');
+    expect(roll.body.tradeCount).toBeGreaterThan(0);
+    expect((await s.get('/api/session', token)).phase).toBe('DA');
+
+    // 收盘后不能再下单
+    const blocked = await s.post(
+      '/api/rolling/order',
+      { resourceId: '煤机1', blockNo: 2, priceX10: 4000, qty: 10 },
+      token,
+    );
+    expect(blocked.status).toBe(400);
+    expect(blocked.body.violations[0].code).toBe('PHASE_INVALID');
+
+    expect((await s.post('/api/run/spot', { force: true }, token)).body.ok).toBe(true);
+    const res = await s.get('/api/results', token);
+    expect(res.ready).toBe(true);
+    expect(res.ranking.gens).toHaveLength(30);
+    expect(res.ranking.loads).toHaveLength(30);
+    expect(res.ranking.gens[0].rank).toBe(1);
+    expect(res.summary.my.rank).toBeGreaterThan(0);
+    expect(res.bills.length).toBeGreaterThan(0);
+  });
+});

@@ -132,12 +132,9 @@ async function boot() {
   const prevSession = state.session;
   state.session = await api('/api/session');
   renderRoleSelect();
-  if (prevSession && prevSession.role !== state.session.role) {
+  const roleChanged = Boolean(prevSession && prevSession.role !== state.session.role);
+  if (roleChanged) {
     $('#ai-messages').innerHTML = '';
-    aiMessage(
-      'assistant',
-      `已切换到${state.session.role === 'GEN' ? '发电商' : '售电商'}视角（${state.session.myTeamId}），历史对话上下文已重置。当前资源：${state.session.myResources.join('、')}。你可以继续问策略或规则。`,
-    );
   }
   $('#user-name').textContent = `${state.me?.user?.name ?? '账号'} · ${state.session.myTeamId}`;
   $('#logout').onclick = async () => {
@@ -165,6 +162,13 @@ async function boot() {
   $('#result').innerHTML = '<p class="muted">尚未出清。</p>';
   state.results = null;
   setActive('base');
+  await restoreAiHistory();
+  if (roleChanged) {
+    aiMessage(
+      'assistant',
+      `已切换到${state.session.role === 'GEN' ? '发电商' : '售电商'}视角（${state.session.myTeamId}），历史对话上下文已重置。当前资源：${state.session.myResources.join('、')}。你可以继续问策略或规则。`,
+    );
+  }
 }
 
 /* ───────────── ① 基荷 ───────────── */
@@ -189,6 +193,7 @@ async function loadBase() {
             el('b', {}, r.resourceId),
             el('span', { class: r.side === 'BUY' ? 'buy' : 'sell' }, `　${r.side === 'BUY' ? '购方' : '售方'}`),
             el('span', { class: 'muted' }, `　额度上限 ${r.quota.toLocaleString()} MWh`),
+            el('span', { class: r.submitted ? 'ok' : 'muted' }, `　${r.submitted ? '已提交' : '未提交'}`),
           ),
           el('button', { class: 'btn ghost', onclick: () => submitBase(r.resourceId) }, '提交本资源'),
         ),
@@ -198,6 +203,7 @@ async function loadBase() {
   }
   $('#base-preview').onclick = previewBase;
   $('#base-run').onclick = runBase;
+  $('#base-submit-all').onclick = submitAllBase;
 }
 
 function readSegs(card) {
@@ -211,12 +217,52 @@ function readSegs(card) {
   return segs;
 }
 
+const baseCard = (resourceId) =>
+  [...document.querySelectorAll('#base-form .card')].find((c) => c.querySelector('b')?.textContent?.trim() === resourceId);
+
 async function submitBase(resourceId) {
-  const card = [...document.querySelectorAll('#base-form .card')].find((c) => c.textContent.includes(resourceId));
+  const card = baseCard(resourceId);
+  if (!card) return;
   const r = await api('/api/base/declare', { resourceId, segments: readSegs(card) });
   const out = $('#base-out');
   out.innerHTML = '';
   out.append(r.ok ? el('p', { class: 'ok' }, `${resourceId} 已提交`) : violationList(r.violations));
+}
+
+/** 独立「申报提交」模块：一次性提交所有已填写资源的申报 */
+async function submitAllBase() {
+  const cards = [...document.querySelectorAll('#base-form .card')];
+  const submitted = [];
+  const errors = [];
+  for (const card of cards) {
+    const resourceId = card.querySelector('b')?.textContent?.trim();
+    const segments = readSegs(card);
+    if (!resourceId || !segments.length) continue;
+    const r = await api('/api/base/declare', { resourceId, segments });
+    if (r.ok) submitted.push(resourceId);
+    else errors.push({ resourceId, violations: r.violations });
+  }
+  // 全部成功才重载；有失败时保留表单，方便直接修正
+  if (!errors.length) await loadBase();
+  const out = $('#base-out');
+  out.innerHTML = '';
+  if (submitted.length) out.append(el('p', { class: 'ok' }, `已提交：${submitted.join('、')}`));
+  if (errors.length) {
+    for (const e of errors) out.append(el('div', {}, el('b', {}, e.resourceId)), violationList(e.violations));
+  }
+  if (!submitted.length && !errors.length) out.append(el('p', { class: 'muted' }, '没有填写任何分段，未提交。'));
+}
+
+/** 表单里改过但尚未提交的资源 */
+function dirtyBaseResources() {
+  return state.baseMy
+    .filter((r) => {
+      const card = baseCard(r.resourceId);
+      if (!card) return false;
+      const saved = (r.declared?.segments ?? []).map((s) => ({ qty: s.qty, priceX10: s.priceX10 }));
+      return JSON.stringify(readSegs(card)) !== JSON.stringify(saved);
+    })
+    .map((r) => r.resourceId);
 }
 
 function violationList(vs) {
@@ -242,7 +288,9 @@ async function previewBase() {
 }
 
 async function runBase() {
-  if (!confirm('正式出清后将无法再修改基荷申报，继续？')) return;
+  const dirty = dirtyBaseResources();
+  const warn = dirty.length ? `⚠ 以下资源有未提交的修改：${dirty.join('、')}。\n\n` : '';
+  if (!confirm(`${warn}出清只使用各资源已提交的申报，不会提交当前填写内容。\n未提交的资源将使用默认申报。继续出清？`)) return;
   let r = await api('/api/run/base', {});
   if (r.ok === false && r.pending?.length) {
     if (!confirm(`${r.message}\n\n仍要强制出清吗？未申报的账号将使用其默认申报。`)) return;
@@ -272,6 +320,11 @@ function renderBlocks() {
 async function loadBook() {
   if (!state.session || state.session.phase === 'BASE') {
     $('#book').innerHTML = '<p class="muted">请先完成基荷出清。</p>';
+    const runBtn = $('#roll-run');
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.onclick = null;
+    }
     return;
   }
   renderBlocks();
@@ -293,6 +346,7 @@ async function loadBook() {
     ),
   );
 
+  const canTrade = state.session.phase === 'ROLLING';
   const dir = d.direction === 'FORWARD' ? '顺向' : '反向';
   const side = (id, fwd) => {
     if (id.startsWith('负荷')) return fwd === 'FORWARD' ? '买入' : '转卖';
@@ -327,6 +381,12 @@ async function loadBook() {
       ),
     ),
   );
+
+  if (!canTrade) {
+    $('#order-form').querySelectorAll('button, input, select').forEach((n) => {
+      n.disabled = true;
+    });
+  }
 
   $('#quota').innerHTML = '';
   $('#quota').append(
@@ -379,6 +439,26 @@ async function loadBook() {
     }
   };
   $('#roll-refresh').onclick = loadBook;
+  $('#roll-flip').disabled = !canTrade;
+  const runBtn = $('#roll-run');
+  if (runBtn) {
+    runBtn.disabled = !canTrade;
+    runBtn.onclick = runRollingMarket;
+  }
+}
+
+/** 滚动撮合出清：撤销未成交挂单、收盘并进入日前申报 */
+async function runRollingMarket() {
+  if (state.session.phase !== 'ROLLING') return;
+  if (!confirm('滚动撮合出清后将撤销全部未成交挂单（已成交保留），并进入日前申报。继续？')) return;
+  try {
+    const r = await api('/api/run/rolling', {});
+    await boot();
+    setActive('da');
+    alert(`滚动撮合已出清：成交 ${r.tradeCount} 笔 / ${Number(r.volume).toLocaleString()} MWh，撤销挂单 ${r.cancelledOrders} 笔。已进入日前申报。`);
+  } catch (e) {
+    alert((e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
+  }
 }
 
 /* ───────────── ③ 日前 ───────────── */
@@ -533,6 +613,7 @@ async function loadResults() {
   }
   const s = r.summary;
   const gen = s.my.role === 'GEN';
+  const rankList = (gen ? r.ranking?.gens : r.ranking?.loads) ?? [];
   const ph = $('#phase');
   ph.textContent = '④ 已出清';
   ph.classList.add('on');
@@ -546,7 +627,7 @@ async function loadResults() {
           el('div', { class: 'big warn', style: 'font-size:26px' }, `${yuan(Math.abs(mine))} 元`),
         ),
         el('div', { style: 'text-align:right' },
-          el('div', {}, el('span', { class: 'muted' }, '本轮排名 '), el('b', { style: 'font-size:18px;color:var(--accent)' }, `第 ${s.my.rank ?? '-'} / ${gen ? r.ranking.gens.length : r.ranking.loads.length}`)),
+          el('div', {}, el('span', { class: 'muted' }, '本轮排名 '), el('b', { style: 'font-size:18px;color:var(--accent)' }, `第 ${s.my.rank ?? '-'} / ${s.my.total ?? rankList.length}`)),
           el('div', { class: 'muted small' }, gen
             ? `经营收益 ${yuan(s.my.teamProfitCents ?? 0)} 元`
             : `综合平均购电成本 ${(s.my.teamAvgPriceYuan ?? 0).toFixed(2)} 元/MWh`),
@@ -582,7 +663,7 @@ async function loadResults() {
     );
   }
 
-  const ranking = s.my.role === 'GEN' ? r.ranking.gens : r.ranking.loads;
+  const ranking = rankList;
   const rows = ranking.slice(0, 10).map((x) =>
     el('tr', {},
       el('td', {}, x.rank),
@@ -648,6 +729,31 @@ function renderMarkdownInto(node, text) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
   });
+}
+
+function renderAiGreeting() {
+  const box = $('#ai-messages');
+  box.append(
+    el('div', { class: 'ai-msg assistant' },
+      '你好，我是 AI 交易顾问。我能读取当前全部账号与交易主体的申报、盘口、出清与账单数据，帮你解释规则、分析盘面、给出报价建议。',
+      el('div', { class: 'ai-quick', id: 'ai-quick' },
+        el('button', { 'data-q': '现在这个阶段我应该怎么报价？请给出具体的分段量价和依据。' }, '怎么报价'),
+        el('button', { 'data-q': '解释一下基荷集中竞价的统一出清价是怎么形成的。' }, '解释规则'),
+        el('button', { 'data-q': '结合当前盘口，滚动撮合应该挂什么价、挂多少量？' }, '看滚动盘口'),
+      ),
+    ),
+  );
+}
+
+/** 从 SQLite 恢复当前账号的聊天记录（问候语始终置顶） */
+async function restoreAiHistory() {
+  const box = $('#ai-messages');
+  box.innerHTML = '';
+  renderAiGreeting();
+  const r = await api('/api/chat/history').catch(() => null);
+  for (const m of r?.messages ?? []) {
+    if (m.role === 'user' || m.role === 'assistant') aiMessage(m.role, m.content);
+  }
 }
 
 function aiMessage(role, text) {
@@ -860,7 +966,7 @@ function initAi() {
     if (!confirm('清空 AI 对话上下文？')) return;
     await api('/api/chat', { reset: true }).catch(() => {});
     $('#ai-messages').innerHTML = '';
-    aiMessage('assistant', '对话已清空。你可以继续问我当前市场的策略，或让我解释交易规则。');
+    renderAiGreeting();
   };
   $('#ai-collapse').onclick = () => {
     AI.open = false;

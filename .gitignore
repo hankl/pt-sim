@@ -19,6 +19,12 @@ test-results/
 # logs
 *.log
 logs/
+
+# local runtime data (AI 对话 SQLite)
+services/api/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

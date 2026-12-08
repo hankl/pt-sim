@@ -459,6 +459,24 @@ export function startRolling(game: Game, seed = 7): void {
   game.phase = 'ROLLING';
 }
 
+export interface RollingCloseResult {
+  trades: RollingTrade[];
+  cancelledOrders: number;
+}
+
+/**
+ * 滚动撮合收盘：连续撮合没有统一出清价，出清动作 = 撤销全部未成交挂单、
+ * 保留已成交、关闭盘口并进入日前申报阶段。
+ */
+export function runRolling(game: Game): RollingCloseResult {
+  const events = game.market.close();
+  game.phase = 'DA';
+  return {
+    trades: game.market.trades(),
+    cancelledOrders: events.filter((e) => e.type === 'ORDER_CANCELLED').length,
+  };
+}
+
 export function buildFleet(): { units: SpotUnit[]; bids: GenBid[] } {
   const units: SpotUnit[] = [];
   const bids: GenBid[] = [];
@@ -496,6 +514,8 @@ export function buildFleet(): { units: SpotUnit[]; bids: GenBid[] } {
 
 export function runDay(game: Game): DayResult {
   const base = game.baseResult!;
+  // 兜底：若用户未显式点滚动「出清」，现货出清前也先收盘，避免盘口继续可交易
+  game.market.close();
   const { units, bids } = buildFleet();
   const effectiveBids = bids.map((b) => game.genBids.get(b.unitId) ?? b);
 
