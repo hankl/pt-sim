@@ -7,11 +7,11 @@
 
 ```bash
 pnpm install
-pnpm test                 # 137 个测试（122 引擎 + 15 接口/角色/AI）
+pnpm test                 # 141 个测试（122 引擎 + 19 接口/角色/AI/前缀）
 pnpm typecheck
 
 # 打开练习台（浏览器）
-pnpm api                       # → http://127.0.0.1:5178
+pnpm api                       # → http://127.0.0.1:5178/ptsim/
 HOST=0.0.0.0 PORT=8080 pnpm api  # 局域网/服务器部署
 pnpm --filter @pt/engine demo           # 60 主体跑一场基荷集中竞价，看市场基准价
 pnpm --filter @pt/engine demo:rolling   # 复现操作指南第 3 章滚动撮合教学场次
@@ -129,6 +129,31 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 
 安全边界：AI 会话关闭了全部内置工具（read/bash/edit/write），只能看到服务端生成的快照，
 不能读写服务器文件或执行命令；快照不包含口令、token 或模型密钥。
+
+## 部署路径 /ptsim（nginx 反向代理）
+
+前端三个页面都用 `<base href="/ptsim/">`，API 请求也指向 `/ptsim/api/...`，
+服务端默认把 `/ptsim/*` 重写为 `/*`，因此下面两种 nginx 写法都能用：
+
+```nginx
+# 方式一：去掉前缀再转发
+location /ptsim/ {
+    proxy_pass http://127.0.0.1:5178/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+
+# 方式二：保留前缀转发，服务端自动重写
+location /ptsim/ {
+    proxy_pass http://127.0.0.1:5178;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
+对外访问 `http://<host>/ptsim/`。服务端也兼容根路径直接访问，方便本机调试。
+`PT_BASE_PATH` 可改服务端前缀（默认 `/ptsim`）；若要换成其他对外路径，
+需同步修改 `services/api/public/*.html` 里的 `<base href>`。
 
 ## 页面布局
 

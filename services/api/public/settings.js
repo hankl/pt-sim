@@ -13,17 +13,20 @@ const el = (tag, attrs = {}, ...kids) => {
 
 const TOKEN_KEY = 'pt-token';
 const getToken = () => localStorage.getItem(TOKEN_KEY);
-if (!getToken()) location.href = '/login.html';
+if (!getToken()) location.href = 'login.html';
+
+/** 把 /api/x 解析到 <base href="/ptsim/"> 下，保证反向代理前缀正确 */
+const resolveUrl = (path) => new URL(String(path).replace(/^\/+/, ''), document.baseURI).toString();
 
 async function api(path, body, method) {
-  const res = await fetch(path, {
+  const res = await fetch(resolveUrl(path), {
     method: method ?? (body ? 'POST' : 'GET'),
     headers: { 'content-type': 'application/json', ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (res.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
-    location.href = '/login.html';
+    location.href = 'login.html';
     throw new Error('unauthorized');
   }
   const data = await res.json().catch(() => ({}));
@@ -156,7 +159,7 @@ $('#reset-view').addEventListener('click', () => boot());
 $('#logout').addEventListener('click', async () => {
   await api('/api/logout', {}).catch(() => {});
   localStorage.removeItem(TOKEN_KEY);
-  location.href = '/login.html';
+  location.href = 'login.html';
 });
 
 $('#save').addEventListener('click', async () => {

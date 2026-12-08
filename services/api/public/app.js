@@ -18,15 +18,18 @@ const hhmm = (i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i %
 const TOKEN_KEY = 'pt-token';
 const getToken = () => localStorage.getItem(TOKEN_KEY);
 
+/** 把 /api/x 解析到 <base href="/ptsim/"> 下，保证反向代理前缀正确 */
+const resolveUrl = (path) => new URL(String(path).replace(/^\/+/, ''), document.baseURI).toString();
+
 async function api(path, body, method) {
-  const res = await fetch(path, {
+  const res = await fetch(resolveUrl(path), {
     method: method ?? (body ? 'POST' : 'GET'),
     headers: { 'content-type': 'application/json', ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (res.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
-    location.href = '/login.html';
+    location.href = 'login.html';
     throw new Error('unauthorized');
   }
   const data = await res.json().catch(() => ({}));
@@ -34,7 +37,7 @@ async function api(path, body, method) {
   return data;
 }
 
-if (!getToken()) location.href = '/login.html';
+if (!getToken()) location.href = 'login.html';
 
 const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null };
 const AI = {
@@ -140,7 +143,7 @@ async function boot() {
   $('#logout').onclick = async () => {
     await api('/api/logout', {}).catch(() => {});
     localStorage.removeItem(TOKEN_KEY);
-    location.href = '/login.html';
+    location.href = 'login.html';
   };
   renderPending();
   const params = await api('/api/params');

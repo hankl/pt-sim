@@ -3,8 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/ptsim/" />
     <title>登录 · 电力交易练习台</title>
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="style.css" />
     <style>
       .login-wrap { min-height: 100vh; display: grid; place-items: center; background: radial-gradient(1200px 600px at 50% -10%, #16222e 0%, #10151c 60%); }
       .login-card { width: 360px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 28px 26px; }
@@ -39,7 +40,7 @@
       const form = document.getElementById('form');
       const err = document.getElementById('err');
 
-      fetch('/api/me')
+      fetch('api/me')
         .then((r) => r.json())
         .then((d) => {
           if (d.accounts?.length) document.getElementById('accounts').innerHTML =
@@ -52,7 +53,7 @@
         err.textContent = '';
         document.getElementById('submit').disabled = true;
         try {
-          const res = await fetch('/api/login', {
+          const res = await fetch('api/login', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ username: document.getElementById('u').value.trim(), password: document.getElementById('p').value }),
@@ -60,7 +61,7 @@
           const data = await res.json();
           if (!res.ok) throw new Error(data.message || '登录失败');
           localStorage.setItem(KEY, data.token);
-          location.href = '/';
+          location.href = './';
         } catch (e2) {
           err.textContent = e2.message;
         } finally {

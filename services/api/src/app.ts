@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import {
   RESOURCES,
   RuleError,
@@ -34,6 +34,29 @@ export interface AppState {
   chat?: ChatAgent;
 }
 
+export interface BuildAppOptions {
+  /** 应用挂载前缀；默认 /ptsim，传空字符串表示挂在根路径 */
+  basePath?: string;
+}
+
+export const DEFAULT_BASE_PATH = '/ptsim';
+
+/** 统一成 /xxx 形式；空串或 / 表示根路径 */
+export function normalizeBasePath(raw: string | undefined): string {
+  const v = (raw ?? DEFAULT_BASE_PATH).trim();
+  if (!v || v === '/') return '';
+  return `/${v.replace(/^\/+|\/+$/g, '')}`;
+}
+
+/** 把 /ptsim/api/x 重写成 /api/x；同时兼容 nginx 去掉前缀的转发方式 */
+export function stripBasePath(url: string, basePath: string): string {
+  if (!basePath) return url;
+  if (url === basePath) return '/';
+  if (url.startsWith(`${basePath}/`)) return url.slice(basePath.length);
+  if (url.startsWith(`${basePath}?`)) return `/${url.slice(basePath.length)}`;
+  return url;
+}
+
 function safeAiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const cleaned = raw
@@ -62,8 +85,11 @@ function tokenOf(req: FastifyRequest): string | undefined {
   return h?.startsWith('Bearer ') ? h.slice(7) : undefined;
 }
 
-export function buildApp(state: AppState): FastifyInstance {
-  const app = Fastify({ logger: false });
+export function buildApp(state: AppState, options: BuildAppOptions = {}): FastifyInstance {
+  const basePath = normalizeBasePath(options.basePath ?? process.env.PT_BASE_PATH);
+  const fastifyOptions: FastifyServerOptions = { logger: false };
+  if (basePath) fastifyOptions.rewriteUrl = (req) => stripBasePath(req.url ?? '/', basePath);
+  const app = Fastify(fastifyOptions);
 
   // ───────────────────────── 工具 ─────────────────────────
   function requireHuman(req: FastifyRequest): Human {
