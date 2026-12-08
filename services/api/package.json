@@ -11,8 +11,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@fastify/static": "^8.0.4",
     "@pt/engine": "workspace:*",
-    "fastify": "^5.2.1",
-    "@fastify/static": "^8.0.4"
+    "fastify": "^5.2.1"
   }
 }

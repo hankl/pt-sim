@@ -11,6 +11,7 @@ import {
 } from '@pt/engine';
 import { assignTeams, loadGameConfig, saveGameConfig, type GameConfig, type UserConfig } from './config.js';
 import { Auth } from './auth.js';
+import { buildChatPrompt, type ChatAgent } from './chatContext.js';
 import {
   INTERVALS,
   createGame,
@@ -29,6 +30,18 @@ export interface AppState {
   cfg: GameConfig;
   auth: Auth;
   game: Game;
+  /** 可在测试中注入；缺省时首轮聊天才懒加载 pi coding agent SDK */
+  chat?: ChatAgent;
+}
+
+function safeAiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const cleaned = raw
+    .replace(/sk-[A-Za-z0-9_-]+/g, '***')
+    .replace(/Bearer\s+\S+/gi, 'Bearer ***')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `AI 服务暂时不可用：${cleaned.slice(0, 240) || '未知错误'}`;
 }
 
 /** 用配置装配一场可注入测试的服务端状态（不监听端口） */
@@ -64,6 +77,14 @@ export function buildApp(state: AppState): FastifyInstance {
     return h.resources;
   }
 
+  async function getChat(): Promise<ChatAgent> {
+    if (!state.chat) {
+      const { createPiChatAgent } = await import('./piChat.js');
+      state.chat = createPiChatAgent();
+    }
+    return state.chat;
+  }
+
   function summarize() {
     if (!state.game.day) return null;
     const rt = state.game.day.rt.intervals;
@@ -91,6 +112,7 @@ export function buildApp(state: AppState): FastifyInstance {
       next.users.map((u) => ({ name: u.name, password: u.password ?? next.defaultPassword })),
     );
     state.game = createGame(next);
+    state.chat?.dispose();
   }
 
   function settingsView() {
@@ -168,6 +190,8 @@ export function buildApp(state: AppState): FastifyInstance {
     const h = requireHuman(req);
     const result = switchRole(state.game, h.name, String(req.body?.role ?? ''));
     if (!result.ok) return result;
+    // 角色变了，之前的策略对话上下文可能引用旧角色；清空该账号的聊天历史
+    if (state.chat) await state.chat.reset(h.name);
     return jsonSafe({
       ok: true,
       role: result.human.role,
@@ -179,6 +203,7 @@ export function buildApp(state: AppState): FastifyInstance {
   app.post('/api/game/reset', async (req) => {
     requireHuman(req);
     state.game = createGame(state.cfg);
+    state.chat?.dispose();
     return { ok: true, gameId: state.game.id };
   });
 
@@ -242,6 +267,34 @@ export function buildApp(state: AppState): FastifyInstance {
       return { ok: true, restarted: true, ...settingsView() };
     },
   );
+
+  // ───────────────────────── AI 交易顾问 ─────────────────────────
+  app.post<{ Body: { message?: string; reset?: boolean } }>('/api/chat', async (req) => {
+    const h = requireHuman(req);
+
+    if (req.body?.reset) {
+      const chat = await getChat();
+      await chat.reset(h.name);
+      return { ok: true, reset: true };
+    }
+
+    const message = String(req.body?.message ?? '').trim();
+    if (!message) {
+      return { ok: false, violations: [{ code: 'CHAT_EMPTY', message: '请输入要咨询的问题' }] };
+    }
+    if (message.length > 4000) {
+      return { ok: false, violations: [{ code: 'CHAT_TOO_LONG', message: '问题过长，请控制在 4000 字以内' }] };
+    }
+
+    const chat = await getChat();
+    try {
+      const reply = await chat.ask(h.name, buildChatPrompt(state.game, h, message), message);
+      return { ok: true, reply };
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') console.error('[ai] chat failed:', err);
+      return { ok: false, violations: [{ code: 'AI_ERROR', message: safeAiError(err) }] };
+    }
+  });
 
   // ───────────────────────── 基荷 ─────────────────────────
   app.get('/api/base/my', async (req) => {

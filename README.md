@@ -7,7 +7,7 @@
 
 ```bash
 pnpm install
-pnpm test                 # 128 个测试（122 引擎 + 6 接口/角色切换）
+pnpm test                 # 137 个测试（122 引擎 + 15 接口/角色/AI）
 pnpm typecheck
 
 # 打开练习台（浏览器）
@@ -46,6 +46,8 @@ packages/engine/src/
   settlement/ 日结算：基础电能量、煤机k机制、三项回收、补偿分摊、账本闭环
   spot/       现货：报价校验、节点供给栈、机组组合、网络约束 1 维降维出清、节点电价
 services/api/   Fastify 服务 + 单页练习台（public/index.html + app.js）
+  chatContext.ts 实时市场快照 + AI 系统提示词（全部账号/申报/盘口/账单）
+  piChat.ts      pi coding agent SDK 对话引擎（无工具、只读快照）
 packages/engine/test/
   auction.test.ts     golden 用例（G3/G5）+ 边界 + 比例分配
   params.test.ts      参数自检、G4 额度例、PTDF 手算、曲线
@@ -109,6 +111,24 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 - **口令**：留空即用统一口令（默认 `Jsf@2026`）；也可为单个账号自定义，点「恢复默认」清除。
 - 保存会写回 `config/game.json` 并以新配置**重开场次**（当前申报/成交/账单清空）；
   当前登录账号不能被删除或改名。设置了 `PT_USERS` 环境变量时，重启后仍以环境变量为准。
+
+## AI 交易顾问（右侧聊天窗口）
+
+登录后右侧有可拖拽调宽、可收起的 AI 聊天面板。它通过 pi coding agent SDK 调用模型：
+每次提问都会把服务器内存中的实时市场快照（全部人类账号与 60 支队伍、基荷申报与成交、
+滚动盘口与挂单、日前报价、现货价格、账单与排名）交给智能引擎，再结合最近几轮对话回答。
+支持 Enter 发送、Shift+Enter 换行、清空上下文、收起为右下角悬浮按钮。
+
+模型与密钥只从 pi 的本地配置读取，**不写入仓库**：
+
+- `~/.pi/agent/models.json`：provider / baseUrl / 模型列表 / API Key
+- `~/.pi/agent/auth.json`：OAuth 凭据（如使用）
+- 默认取第一个可用模型，也可用 `PT_CHAT_MODEL=provider/model` 指定
+- `PT_CHAT_THINKING=off|low|medium|high` 控制思考等级（默认 `off`）
+- `PT_CHAT_TIMEOUT_MS=120000` 控制单轮超时
+
+安全边界：AI 会话关闭了全部内置工具（read/bash/edit/write），只能看到服务端生成的快照，
+不能读写服务器文件或执行命令；快照不包含口令、token 或模型密钥。
 
 ## 页面布局
 

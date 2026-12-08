@@ -149,7 +149,42 @@
           </section>
         </div>
       </div>
+
+      <!-- AI 交易顾问：右侧可拖拽调宽、可收起 -->
+      <aside id="ai-panel" class="ai-panel" aria-label="AI 交易顾问">
+        <div id="ai-resizer" class="ai-resizer" title="拖动调整宽度"></div>
+        <header class="ai-head">
+          <div class="ai-title">
+            <span class="ai-orb">AI</span>
+            <div>
+              <b>AI 交易顾问</b>
+              <div class="muted small" id="ai-model">Pi 智能引擎 · 读取实时市场数据</div>
+            </div>
+          </div>
+          <div class="ai-head-actions">
+            <button id="ai-clear" class="btn ghost small-btn" title="清空对话上下文">清空</button>
+            <button id="ai-collapse" class="btn ghost small-btn" title="收起">⟩</button>
+          </div>
+        </header>
+        <div id="ai-messages" class="ai-messages">
+          <div class="ai-msg assistant">
+            你好，我是 AI 交易顾问。我能读取当前全部账号与交易主体的申报、盘口、出清与账单数据，帮你解释规则、分析盘面、给出报价建议。
+            <div class="ai-quick" id="ai-quick">
+              <button data-q="现在这个阶段我应该怎么报价？请给出具体的分段量价和依据。">怎么报价</button>
+              <button data-q="解释一下基荷集中竞价的统一出清价是怎么形成的。">解释规则</button>
+              <button data-q="结合当前盘口，滚动撮合应该挂什么价、挂多少量？">看滚动盘口</button>
+            </div>
+          </div>
+        </div>
+        <div class="ai-input">
+          <textarea id="ai-text" rows="2" placeholder="咨询策略或规则…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button id="ai-send" class="btn primary">发送</button>
+        </div>
+        <div class="ai-foot muted small">建议仅供参考。数据来自当前内存市场，每次提问前实时刷新。</div>
+      </aside>
     </div>
+
+    <button id="ai-open" class="ai-open" title="打开 AI 交易顾问">AI<span>顾问</span></button>
     <script src="/app.js"></script>
   </body>
 </html>

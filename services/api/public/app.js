@@ -37,6 +37,11 @@ async function api(path, body, method) {
 if (!getToken()) location.href = '/login.html';
 
 const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null };
+const AI = {
+  open: localStorage.getItem('pt-ai-open') !== '0',
+  width: Math.min(640, Math.max(300, Number(localStorage.getItem('pt-ai-width')) || 380)),
+  busy: false,
+};
 
 /* ───────────── 导航（对齐官方：侧栏 + 多页签条 + 面包屑） ───────────── */
 const TABS = {
@@ -121,8 +126,16 @@ function renderRoleSelect() {
 
 async function boot() {
   state.me = await api('/api/me');
+  const prevSession = state.session;
   state.session = await api('/api/session');
   renderRoleSelect();
+  if (prevSession && prevSession.role !== state.session.role) {
+    $('#ai-messages').innerHTML = '';
+    aiMessage(
+      'assistant',
+      `已切换到${state.session.role === 'GEN' ? '发电商' : '售电商'}视角（${state.session.myTeamId}），历史对话上下文已重置。当前资源：${state.session.myResources.join('、')}。你可以继续问策略或规则。`,
+    );
+  }
   $('#user-name').textContent = `${state.me?.user?.name ?? '账号'} · ${state.session.myTeamId}`;
   $('#logout').onclick = async () => {
     await api('/api/logout', {}).catch(() => {});
@@ -607,4 +620,106 @@ async function loadResults() {
   }
 }
 
+/* ───────────── AI 交易顾问 ───────────── */
+function renderAiInline(text) {
+  const frag = document.createDocumentFragment();
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
+    if (!part) continue;
+    if (part.startsWith('**') && part.endsWith('**')) frag.append(el('strong', {}, part.slice(2, -2)));
+    else if (part.startsWith('`') && part.endsWith('`')) frag.append(el('code', {}, part.slice(1, -1)));
+    else frag.append(document.createTextNode(part));
+  }
+  return frag;
+}
+
+function aiMessage(role, text) {
+  const box = $('#ai-messages');
+  const node = el('div', { class: `ai-msg ${role}` });
+  node.append(renderAiInline(String(text)));
+  box.append(node);
+  box.scrollTop = box.scrollHeight;
+  return node;
+}
+
+function applyAiLayout() {
+  document.documentElement.style.setProperty('--ai-width', `${AI.width}px`);
+  $('#ai-panel').classList.toggle('collapsed', !AI.open);
+  $('#ai-open').classList.toggle('show', !AI.open);
+  localStorage.setItem('pt-ai-width', String(AI.width));
+  localStorage.setItem('pt-ai-open', AI.open ? '1' : '0');
+}
+
+async function sendAi(preset) {
+  const input = $('#ai-text');
+  const text = String(preset ?? input.value ?? '').trim();
+  if (!text || AI.busy) return;
+  const hadFocus = document.activeElement === input;
+  AI.busy = true;
+  $('#ai-send').disabled = true;
+  aiMessage('user', text);
+  input.value = '';
+  const typing = aiMessage('assistant typing', '正在读取实时市场数据并分析');
+  try {
+    const r = await api('/api/chat', { message: text });
+    typing.remove();
+    if (r.ok) aiMessage('assistant', r.reply);
+    else aiMessage('error', (r.violations ?? [{ message: '请求失败' }]).map((v) => v.message).join('\n'));
+  } catch (e) {
+    typing.remove();
+    aiMessage('error', (e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
+  } finally {
+    AI.busy = false;
+    $('#ai-send').disabled = false;
+    if (hadFocus) input.focus();
+  }
+}
+
+function initAi() {
+  applyAiLayout();
+  $('#ai-send').onclick = () => sendAi();
+  $('#ai-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendAi();
+    }
+  });
+  $('#ai-messages').addEventListener('click', (e) => {
+    const q = e.target.closest('#ai-quick button');
+    if (q) sendAi(q.dataset.q);
+  });
+  $('#ai-clear').onclick = async () => {
+    if (!confirm('清空 AI 对话上下文？')) return;
+    await api('/api/chat', { reset: true }).catch(() => {});
+    $('#ai-messages').innerHTML = '';
+    aiMessage('assistant', '对话已清空。你可以继续问我当前市场的策略，或让我解释交易规则。');
+  };
+  $('#ai-collapse').onclick = () => {
+    AI.open = false;
+    applyAiLayout();
+  };
+  $('#ai-open').onclick = () => {
+    AI.open = true;
+    applyAiLayout();
+    $('#ai-text').focus();
+  };
+  $('#ai-resizer').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = AI.width;
+    const move = (ev) => {
+      AI.width = Math.min(640, Math.max(300, startWidth + (startX - ev.clientX)));
+      applyAiLayout();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove('ai-resizing');
+    };
+    document.body.classList.add('ai-resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+}
+
+initAi();
 boot();
