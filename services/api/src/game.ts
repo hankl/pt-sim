@@ -41,10 +41,11 @@ export const gasId = (i: number) => `燃机${i}`;
 export const loadId = (i: number) => `负荷${i}`;
 
 export type Phase = 'BASE' | 'ROLLING' | 'DA' | 'DONE';
+export type Role = 'GEN' | 'RET';
 
 export interface Team {
   teamId: string;
-  role: 'GEN' | 'RET';
+  role: Role;
   resources: string[];
   /** 人类账号名；缺省为机器人 */
   owner?: string;
@@ -53,8 +54,21 @@ export interface Team {
 export interface Human {
   name: string;
   teamId: string;
-  role: 'GEN' | 'RET';
+  role: Role;
   resources: string[];
+}
+
+export interface RoleOption {
+  role: Role;
+  current: boolean;
+  /** 当前是否有可接管（或已属于自己的）对手方队伍 */
+  available: boolean;
+  teamId: string | null;
+}
+
+export interface SwitchRoleFailure {
+  ok: false;
+  violations: Array<{ code: string; message: string }>;
 }
 
 export interface Game {
@@ -64,6 +78,8 @@ export interface Game {
   teamById: Map<string, Team>;
   humans: Human[];
   humanByTeam: Map<string, string>;
+  /** 每个账号在各角色侧认领过的队伍；切换角色后回切时优先回原位 */
+  roleTeams: Map<string, Partial<Record<Role, string>>>;
   declarations: Map<string, Declaration>;
   genBids: Map<string, GenBid>;
   loadPoints: Map<string, number[]>;
@@ -182,7 +198,7 @@ export function createGame(cfg: GameConfig, seed = 20261206): Game {
   }
 
   const assigned = assignTeams(cfg);
-  const humans: Human[] = assigned.map((u: UserConfig & { team: string; role: 'GEN' | 'RET' }) => ({
+  const humans: Human[] = assigned.map((u: UserConfig & { team: string; role: Role }) => ({
     name: u.name,
     teamId: u.team,
     role: u.role,
@@ -192,6 +208,12 @@ export function createGame(cfg: GameConfig, seed = 20261206): Game {
   for (const t of teams) {
     const owner = humanByTeam.get(t.teamId);
     if (owner) t.owner = owner;
+  }
+  const roleTeams = new Map<string, Partial<Record<Role, string>>>();
+  for (const h of humans) {
+    const byRole: Partial<Record<Role, string>> = {};
+    byRole[h.role] = h.teamId;
+    roleTeams.set(h.name, byRole);
   }
 
   const declarations = new Map<string, Declaration>();
@@ -232,6 +254,7 @@ export function createGame(cfg: GameConfig, seed = 20261206): Game {
     teamById: new Map(teams.map((t) => [t.teamId, t] as const)),
     humans,
     humanByTeam,
+    roleTeams,
     declarations,
     genBids,
     loadPoints,
@@ -251,6 +274,81 @@ export function pendingHumans(game: Game, stage: 'BASE' | 'DA'): string[] {
 
 export function markSubmitted(game: Game, stage: 'BASE' | 'DA', resourceId: string): void {
   game.submitted.add(`${stage}:${resourceId}`);
+}
+
+// ───────────────────────── 角色切换 ─────────────────────────
+
+/** 某角色侧第一支未被人类占用、也未被其他账号预定的队伍 */
+export function findFreeTeam(game: Game, role: Role, exceptHuman?: string): Team | undefined {
+  const reserved = new Set<string>();
+  for (const [name, byRole] of game.roleTeams) {
+    if (name === exceptHuman) continue;
+    for (const teamId of Object.values(byRole)) if (teamId) reserved.add(teamId);
+  }
+  return game.teams.find((t) => t.role === role && !t.owner && !reserved.has(t.teamId));
+}
+
+/** 顶栏角色下拉的可用性：当前角色总是可用，另一侧只有存在空闲队伍时才可切 */
+export function roleOptions(game: Game, human: Human): RoleOption[] {
+  const byRole = game.roleTeams.get(human.name) ?? {};
+  return (['GEN', 'RET'] as const).map((role) => {
+    if (role === human.role) return { role, current: true, available: true, teamId: human.teamId };
+    const reservedId = byRole[role];
+    const reserved = reservedId ? game.teamById.get(reservedId) : undefined;
+    const usable =
+      reserved && (!reserved.owner || reserved.owner === human.name)
+        ? reserved
+        : findFreeTeam(game, role, human.name);
+    return { role, current: false, available: Boolean(usable), teamId: usable?.teamId ?? null };
+  });
+}
+
+/**
+ * 把一个账号切换到另一侧角色：只更换它当前占用的队伍，市场和已成交数据都不重开。
+ * 同一账号任一时刻只占一支队伍，原队伍立即交还给机器人。
+ */
+export function switchRole(
+  game: Game,
+  name: string,
+  target: string,
+): { ok: true; human: Human } | SwitchRoleFailure {
+  const human = game.humans.find((h) => h.name === name);
+  if (!human) return { ok: false, violations: [{ code: 'SESSION_NOT_OPEN', message: '未登录或会话已失效' }] };
+  if (target !== 'GEN' && target !== 'RET') {
+    return { ok: false, violations: [{ code: 'ROLE_INVALID', message: '角色只能是 GEN（发电商）或 RET（售电商）' }] };
+  }
+  if (human.role === target) return { ok: true, human };
+
+  const byRole = game.roleTeams.get(name) ?? {};
+  const reservedId = byRole[target];
+  const reserved = reservedId ? game.teamById.get(reservedId) : undefined;
+  const targetTeam =
+    reserved && (!reserved.owner || reserved.owner === name) ? reserved : findFreeTeam(game, target, name);
+  if (!targetTeam) {
+    return {
+      ok: false,
+      violations: [
+        {
+          code: 'ROLE_TEAM_FULL',
+          message: `${target === 'GEN' ? '发电' : '售电'}侧已经没有空闲队伍，无法切换角色`,
+        },
+      ],
+    };
+  }
+
+  const current = game.teamById.get(human.teamId);
+  if (current?.owner === name) delete current.owner;
+  game.humanByTeam.delete(human.teamId);
+
+  targetTeam.owner = name;
+  game.humanByTeam.set(targetTeam.teamId, name);
+  byRole[target] = targetTeam.teamId;
+  game.roleTeams.set(name, byRole);
+
+  human.teamId = targetTeam.teamId;
+  human.role = target;
+  human.resources = [...targetTeam.resources];
+  return { ok: true, human };
 }
 
 // ───────────────────────── 各阶段 ─────────────────────────

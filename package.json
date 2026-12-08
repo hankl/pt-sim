@@ -5,8 +5,8 @@
   "type": "module",
   "packageManager": "pnpm@10.33.2",
   "scripts": {
-    "test": "pnpm -r --filter @pt/engine test",
-    "test:watch": "pnpm -r --filter @pt/engine test:watch",
+    "test": "pnpm -r --filter @pt/engine --filter @pt/api test",
+    "test:watch": "pnpm -r --filter @pt/engine --filter @pt/api test:watch",
     "api": "pnpm --filter @pt/api start",
     "api:dev": "pnpm --filter @pt/api dev",
     "typecheck": "pnpm -r --filter './packages/*' --filter './services/*' exec tsc --noEmit"

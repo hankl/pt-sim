@@ -76,11 +76,19 @@ function setActive(tab) {
 document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => setActive(b.dataset.tab)));
 
 $('#role').addEventListener('change', async (e) => {
-  await api('/api/session', { role: e.target.value });
-  await boot();
+  const target = e.target.value;
+  try {
+    const r = await api('/api/session', { role: target });
+    if (!r.ok) throw Object.assign(new Error(r.violations?.[0]?.message || '切换角色失败'), { data: r });
+    await boot();
+  } catch (err) {
+    alert((err.data?.violations ?? [{ message: err.message }]).map((v) => v.message).join('\n'));
+    e.target.value = state.session?.role ?? target;
+  }
 });
 $('#reset').addEventListener('click', async () => {
-  await api('/api/session', { role: $('#role').value });
+  if (!confirm('重开一场会清空当前申报、成交与账单，继续？')) return;
+  await api('/api/game/reset', {});
   await boot();
 });
 
@@ -95,10 +103,26 @@ function renderPending() {
   el0.style.display = bits.length ? '' : 'none';
 }
 
+function renderRoleSelect() {
+  const sel = $('#role');
+  const roles =
+    state.session.roles ??
+    [{ role: state.session.role, current: true, available: true, teamId: state.session.myTeamId }];
+  sel.innerHTML = '';
+  for (const r of roles) {
+    const side = r.role === 'GEN' ? '发电商' : '售电商';
+    const label = r.teamId ? `${side}（${r.teamId}）` : `${side}（无空闲队伍）`;
+    sel.append(
+      el('option', { value: r.role, ...(r.current ? { selected: '' } : {}), ...(r.available ? {} : { disabled: '' }) }, label),
+    );
+  }
+  sel.value = state.session.role;
+}
+
 async function boot() {
   state.me = await api('/api/me');
   state.session = await api('/api/session');
-  $('#role').value = state.session.role;
+  renderRoleSelect();
   $('#user-name').textContent = `${state.me?.user?.name ?? '账号'} · ${state.session.myTeamId}`;
   $('#logout').onclick = async () => {
     await api('/api/logout', {}).catch(() => {});
