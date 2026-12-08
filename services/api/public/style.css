@@ -130,7 +130,7 @@ a.nav-item { text-decoration: none; }
 .muted { color: var(--muted); }
 .small { font-size: 11px; }
 .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--fg-strong); }
-.big.warn { color: var(--warn); }
+.big.warn, .warn { color: var(--warn); }
 .ok { color: var(--buy); }
 .err { color: var(--sell); }
 .buy { color: var(--buy); }

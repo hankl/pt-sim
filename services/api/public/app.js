@@ -182,8 +182,8 @@ async function loadBase() {
     const rows = segs.map((s, i) =>
       el('tr', {},
         el('td', {}, `第 ${i + 1} 段`),
-        el('td', {}, el('input', { value: s.qty, 'data-k': 'qty', 'data-i': i })),
-        el('td', {}, el('input', { value: s.priceX10 ? p10(s.priceX10) : '', 'data-k': 'price', 'data-i': i })),
+        el('td', {}, el('input', { value: s.qty, 'data-k': 'qty', 'data-i': i, oninput: () => refreshBaseStatus(r.resourceId) })),
+        el('td', {}, el('input', { value: s.priceX10 ? p10(s.priceX10) : '', 'data-k': 'price', 'data-i': i, oninput: () => refreshBaseStatus(r.resourceId) })),
       ),
     );
     wrap.append(
@@ -193,7 +193,7 @@ async function loadBase() {
             el('b', {}, r.resourceId),
             el('span', { class: r.side === 'BUY' ? 'buy' : 'sell' }, `　${r.side === 'BUY' ? '购方' : '售方'}`),
             el('span', { class: 'muted' }, `　额度上限 ${r.quota.toLocaleString()} MWh`),
-            el('span', { class: r.submitted ? 'ok' : 'muted' }, `　${r.submitted ? '已提交' : '未提交'}`),
+            el('span', { class: `base-status ${r.submitted ? 'ok' : 'muted'}` }, `　${r.submitted ? '已提交' : '未提交'}`),
           ),
           el('button', { class: 'btn ghost', onclick: () => submitBase(r.resourceId) }, '提交本资源'),
         ),
@@ -220,10 +220,47 @@ function readSegs(card) {
 const baseCard = (resourceId) =>
   [...document.querySelectorAll('#base-form .card')].find((c) => c.querySelector('b')?.textContent?.trim() === resourceId);
 
+const baseRecord = (resourceId) => state.baseMy.find((r) => r.resourceId === resourceId);
+
+function savedBaseSegments(record) {
+  return (record?.declared?.segments ?? []).map((s) => ({ qty: s.qty, priceX10: s.priceX10 }));
+}
+
+/** 输入变化时同步卡片状态：已提交 / 未提交 / 有未提交修改 */
+function refreshBaseStatus(resourceId) {
+  const record = baseRecord(resourceId);
+  const card = baseCard(resourceId);
+  const status = card?.querySelector('.base-status');
+  if (!record || !status) return;
+  const dirty = JSON.stringify(readSegs(card)) !== JSON.stringify(savedBaseSegments(record));
+  if (dirty) {
+    status.className = 'base-status warn';
+    status.textContent = '　有未提交修改';
+  } else if (record.submitted) {
+    status.className = 'base-status ok';
+    status.textContent = '　已提交';
+  } else {
+    status.className = 'base-status muted';
+    status.textContent = '　未提交';
+  }
+}
+
+/** 单资源提交成功后更新本地状态，不重载整页以免丢失其他卡片的输入 */
+function markBaseSubmitted(resourceId, segments) {
+  const record = baseRecord(resourceId);
+  if (record) {
+    record.submitted = true;
+    record.declared = { ...(record.declared ?? { resourceId }), segments };
+  }
+  refreshBaseStatus(resourceId);
+}
+
 async function submitBase(resourceId) {
   const card = baseCard(resourceId);
   if (!card) return;
-  const r = await api('/api/base/declare', { resourceId, segments: readSegs(card) });
+  const segments = readSegs(card);
+  const r = await api('/api/base/declare', { resourceId, segments });
+  if (r.ok) markBaseSubmitted(resourceId, segments);
   const out = $('#base-out');
   out.innerHTML = '';
   out.append(r.ok ? el('p', { class: 'ok' }, `${resourceId} 已提交`) : violationList(r.violations));
@@ -239,8 +276,10 @@ async function submitAllBase() {
     const segments = readSegs(card);
     if (!resourceId || !segments.length) continue;
     const r = await api('/api/base/declare', { resourceId, segments });
-    if (r.ok) submitted.push(resourceId);
-    else errors.push({ resourceId, violations: r.violations });
+    if (r.ok) {
+      submitted.push(resourceId);
+      markBaseSubmitted(resourceId, segments);
+    } else errors.push({ resourceId, violations: r.violations });
   }
   // 全部成功才重载；有失败时保留表单，方便直接修正
   if (!errors.length) await loadBase();
@@ -259,8 +298,7 @@ function dirtyBaseResources() {
     .filter((r) => {
       const card = baseCard(r.resourceId);
       if (!card) return false;
-      const saved = (r.declared?.segments ?? []).map((s) => ({ qty: s.qty, priceX10: s.priceX10 }));
-      return JSON.stringify(readSegs(card)) !== JSON.stringify(saved);
+      return JSON.stringify(readSegs(card)) !== JSON.stringify(savedBaseSegments(r));
     })
     .map((r) => r.resourceId);
 }
@@ -290,10 +328,10 @@ async function previewBase() {
 async function runBase() {
   const dirty = dirtyBaseResources();
   const warn = dirty.length ? `⚠ 以下资源有未提交的修改：${dirty.join('、')}。\n\n` : '';
-  if (!confirm(`${warn}出清只使用各资源已提交的申报，不会提交当前填写内容。\n未提交的资源将使用默认申报。继续出清？`)) return;
+  if (!confirm(`${warn}出清只使用各资源已提交的申报，不会提交当前填写内容。\n未提交的资源不参与出清。继续出清？`)) return;
   let r = await api('/api/run/base', {});
   if (r.ok === false && r.pending?.length) {
-    if (!confirm(`${r.message}\n\n仍要强制出清吗？未申报的账号将使用其默认申报。`)) return;
+    if (!confirm(`${r.message}\n\n仍要强制出清吗？未申报的资源将不参与出清。`)) return;
     r = await api('/api/run/base', { force: true });
   }
   $('#base-out').innerHTML = '';

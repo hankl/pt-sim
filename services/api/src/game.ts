@@ -380,6 +380,17 @@ function rollingLots(resourceId: string, trades: RollingTrade[], kind: 'COAL' | 
   return lots;
 }
 
+/**
+ * 基荷出清实际参与的申报：机器人资源始终参与；人类资源只参与已显式提交的部分。
+ * 这样可以避免「没点提交」的表单默认值被出清当成正式申报。
+ */
+export function baseDeclarationsForClearing(game: Game): Declaration[] {
+  const humanResources = new Set(game.humans.flatMap((h) => h.resources));
+  return [...game.declarations.values()].filter(
+    (d) => !humanResources.has(d.resourceId) || game.submitted.has(`BASE:${d.resourceId}`),
+  );
+}
+
 export function runBase(game: Game): ClearingResult {
   const quota: Record<string, number> = {};
   for (const d of game.declarations.values()) {
@@ -389,7 +400,7 @@ export function runBase(game: Game): ClearingResult {
         ? RESOURCES.GAS.dayQuotaMwh
         : RESOURCES.LOAD.dayQuotaMwh;
   }
-  game.baseResult = clearBaseAuction({ declarations: [...game.declarations.values()], quotaRemainingMwh: quota });
+  game.baseResult = clearBaseAuction({ declarations: baseDeclarationsForClearing(game), quotaRemainingMwh: quota });
   startRolling(game);
   return game.baseResult;
 }

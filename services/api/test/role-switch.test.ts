@@ -241,3 +241,35 @@ describe('滚动出清与结算视图', () => {
     expect(res.bills.length).toBeGreaterThan(0);
   });
 });
+
+describe('基荷出清只采用显式提交的申报', () => {
+  it('只提交煤机1 时，燃机1 不参与出清，提交状态也会更新', async () => {
+    const s = await setup();
+    const token = await s.login('pc1');
+
+    const my = await s.get('/api/base/my', token);
+    const coal = my.find((r: { resourceId: string }) => r.resourceId === '煤机1');
+    const gas = my.find((r: { resourceId: string }) => r.resourceId === '燃机1');
+    expect(coal.submitted).toBe(false);
+    expect(gas.submitted).toBe(false);
+
+    const declared = await s.post(
+      '/api/base/declare',
+      { resourceId: '煤机1', segments: coal.declared.segments },
+      token,
+    );
+    expect(declared.body.ok).toBe(true);
+
+    const after = await s.get('/api/base/my', token);
+    expect(after.find((r: { resourceId: string }) => r.resourceId === '煤机1').submitted).toBe(true);
+    expect(after.find((r: { resourceId: string }) => r.resourceId === '燃机1').submitted).toBe(false);
+
+    const preview = await s.post('/api/base/preview', {}, token);
+    expect(preview.body.mine.some((m: { resourceId: string }) => m.resourceId === '燃机1')).toBe(false);
+
+    const cleared = await s.post('/api/run/base', { force: true }, token);
+    expect(cleared.body.ok).toBe(true);
+    expect(s.state.game.baseResult!.fills.some((f) => f.resourceId === '燃机1')).toBe(false);
+    expect(cleared.body.mine.some((m: { resourceId: string }) => m.resourceId === '燃机1')).toBe(false);
+  });
+});

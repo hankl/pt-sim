@@ -23,6 +23,7 @@ import {
   pendingHumans,
   perLoadRtMwh,
   roleOptions,
+  baseDeclarationsForClearing,
   runBase,
   runDay,
   runRolling,
@@ -481,15 +482,16 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
   app.post('/api/base/preview', async (req) => {
     const h = requireHuman(req);
     const { clearBaseAuction } = await import('@pt/engine');
+    const declarations = baseDeclarationsForClearing(state.game);
     const quota: Record<string, number> = {};
-    for (const d of state.game.declarations.values()) {
+    for (const d of declarations) {
       quota[d.resourceId] = d.resourceId.startsWith('煤机')
         ? RESOURCES.COAL.dayQuotaMwh
         : d.resourceId.startsWith('燃机')
           ? RESOURCES.GAS.dayQuotaMwh
           : RESOURCES.LOAD.dayQuotaMwh;
     }
-    const r = clearBaseAuction({ declarations: [...state.game.declarations.values()], quotaRemainingMwh: quota });
+    const r = clearBaseAuction({ declarations, quotaRemainingMwh: quota });
     return jsonSafe({
       volume: r.volume,
       priceC: r.priceC,

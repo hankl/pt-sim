@@ -407,6 +407,8 @@ describe('AI 交易顾问 —— SQLite 聊天持久化', () => {
     expect(appJs).toContain('/api/chat/history');
     expect(appJs).toContain('restoreAiHistory');
     expect(appJs).toContain('submitAllBase');
+    expect(appJs).toContain('refreshBaseStatus');
+    expect(appJs).toContain('未提交的资源不参与出清');
     expect(index).toContain('id="roll-run" class="btn primary" disabled>出清');
     expect(index).toContain('id="da-run" class="btn primary">出清');
     expect(index).not.toContain('提交并出清现货');
