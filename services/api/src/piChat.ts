@@ -46,7 +46,7 @@ function createLoader(systemPrompt: string): ResourceLoader {
 
 function thinkingLevel(): 'off' | 'low' | 'medium' | 'high' {
   const raw = process.env.PT_CHAT_THINKING;
-  return raw === 'low' || raw === 'medium' || raw === 'high' ? raw : 'off';
+  return raw === 'off' || raw === 'medium' || raw === 'high' ? raw : 'low';
 }
 
 function safeError(err: unknown): string {

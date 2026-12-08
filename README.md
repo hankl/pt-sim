@@ -123,14 +123,14 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
   `answer` 两类事件，前端用可折叠的「思考过程」面板与 Markdown 回答区分显示。
 - Markdown 由本地内置的 marked 18 + DOMPurify 渲染与消毒，不依赖外网 CDN；
   支持标题、列表、表格、代码块、引用与链接。
-- `PT_CHAT_THINKING=low|medium|high` 可打开模型思考过程；`off` 时只显示回答。
+- `PT_CHAT_THINKING=off` 可关闭思考过程；默认 `low`，也可调 `medium` / `high`。
 
 模型与密钥只从 pi 的本地配置读取，**不写入仓库**：
 
 - `~/.pi/agent/models.json`：provider / baseUrl / 模型列表 / API Key
 - `~/.pi/agent/auth.json`：OAuth 凭据（如使用）
 - 默认取第一个可用模型，也可用 `PT_CHAT_MODEL=provider/model` 指定
-- `PT_CHAT_THINKING=off|low|medium|high` 控制思考等级（默认 `off`）
+- `PT_CHAT_THINKING=off|low|medium|high` 控制思考等级（默认 `low`）
 - `PT_CHAT_TIMEOUT_MS=120000` 控制单轮超时
 
 安全边界：AI 会话关闭了全部内置工具（read/bash/edit/write），只能看到服务端生成的快照，
