@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from 'fastify';
+import { Readable } from 'node:stream';
 import {
   RESOURCES,
   RuleError,
@@ -319,6 +320,73 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     } catch (err) {
       if (process.env.NODE_ENV !== 'test') console.error('[ai] chat failed:', err);
       return { ok: false, violations: [{ code: 'AI_ERROR', message: safeAiError(err) }] };
+    }
+  });
+
+  /** SSE 流式聊天：thinking / answer 分开推送，最后 done 带完整回复 */
+  app.post<{ Body: { message?: string } }>('/api/chat/stream', async (req, reply) => {
+    const h = requireHuman(req);
+    const message = String(req.body?.message ?? '').trim();
+    if (!message) {
+      return reply.status(400).send({ ok: false, violations: [{ code: 'CHAT_EMPTY', message: '请输入要咨询的问题' }] });
+    }
+    if (message.length > 4000) {
+      return reply.status(400).send({ ok: false, violations: [{ code: 'CHAT_TOO_LONG', message: '问题过长，请控制在 4000 字以内' }] });
+    }
+
+    const chat = await getChat();
+    const abortController = new AbortController();
+    const sse = new Readable({ read() {} });
+    let closed = false;
+    const writeEvent = (event: string, data: unknown) => {
+      if (closed) return;
+      sse.push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    reply.raw.on('close', () => {
+      if (!closed) {
+        closed = true;
+        abortController.abort();
+      }
+    });
+    reply
+      .header('Content-Type', 'text/event-stream; charset=utf-8')
+      .header('Cache-Control', 'no-cache, no-transform')
+      .header('Connection', 'keep-alive')
+      .header('X-Accel-Buffering', 'no')
+      .send(sse);
+
+    // 先让 Fastify 把响应流接到 socket，避免模型极快返回时首包被吞掉
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const ping = setInterval(() => {
+      if (!closed) sse.push(': ping\n\n');
+    }, 15_000);
+
+    try {
+      const prompt = buildChatPrompt(state.game, h, message);
+      let final = '';
+      if (chat.stream) {
+        final = await chat.stream(
+          h.name,
+          prompt,
+          message,
+          (event) => writeEvent(event.type, { delta: event.delta }),
+          abortController.signal,
+        );
+      } else {
+        final = await chat.ask(h.name, prompt, message);
+        writeEvent('answer', { delta: final });
+      }
+      if (!final) throw new Error('AI 未返回内容');
+      writeEvent('done', { reply: final });
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') console.error('[ai] stream failed:', err);
+      writeEvent('error', { message: safeAiError(err) });
+    } finally {
+      clearInterval(ping);
+      closed = true;
+      sse.push(null);
     }
   });
 

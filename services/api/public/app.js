@@ -624,24 +624,144 @@ async function loadResults() {
 }
 
 /* ───────────── AI 交易顾问 ───────────── */
-function renderAiInline(text) {
-  const frag = document.createDocumentFragment();
-  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
-    if (!part) continue;
-    if (part.startsWith('**') && part.endsWith('**')) frag.append(el('strong', {}, part.slice(2, -2)));
-    else if (part.startsWith('`') && part.endsWith('`')) frag.append(el('code', {}, part.slice(1, -1)));
-    else frag.append(document.createTextNode(part));
+const escapeHtml = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function renderMarkdown(text) {
+  const src = String(text ?? '');
+  let html;
+  try {
+    html = window.marked?.parse ? window.marked.parse(src, { gfm: true, breaks: true }) : escapeHtml(src);
+  } catch {
+    html = escapeHtml(src);
   }
-  return frag;
+  try {
+    return window.DOMPurify ? window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } }) : html;
+  } catch {
+    return escapeHtml(src);
+  }
+}
+
+function renderMarkdownInto(node, text) {
+  node.innerHTML = renderMarkdown(text);
+  node.querySelectorAll('a').forEach((a) => {
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+  });
 }
 
 function aiMessage(role, text) {
   const box = $('#ai-messages');
   const node = el('div', { class: `ai-msg ${role}` });
-  node.append(renderAiInline(String(text)));
+  if (role === 'assistant') renderMarkdownInto(node, text);
+  else node.textContent = String(text);
   box.append(node);
   box.scrollTop = box.scrollHeight;
   return node;
+}
+
+/** 流式消息：思考过程可折叠，回答单独做 Markdown 渲染 */
+function createAiStreamMessage() {
+  const box = $('#ai-messages');
+  const root = el('div', { class: 'ai-msg assistant ai-stream' });
+  const status = el('div', { class: 'ai-status' }, '正在读取实时市场数据并分析…');
+  const think = el('details', { class: 'ai-think' });
+  const summary = el('summary', {}, '思考过程');
+  const thinkBody = el('div', { class: 'ai-think-body' });
+  think.append(summary, thinkBody);
+  think.style.display = 'none';
+  const answer = el('div', { class: 'ai-answer markdown' });
+  root.append(status, think, answer);
+  box.append(root);
+  box.scrollTop = box.scrollHeight;
+
+  let thinkText = '';
+  let answerText = '';
+  let answerStarted = false;
+  let thinkTouched = false;
+  let raf = 0;
+
+  const scroll = () => {
+    box.scrollTop = box.scrollHeight;
+  };
+  const setThinkOpen = (open) => {
+    think.open = open;
+  };
+  // 只有用户主动点开/收起，才不再自动折叠思考过程
+  summary.addEventListener('click', () => {
+    thinkTouched = true;
+  });
+
+  const renderAnswer = () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      renderMarkdownInto(answer, answerText);
+      scroll();
+    });
+  };
+
+  return {
+    appendThinking(delta) {
+      thinkText += delta;
+      status.remove();
+      think.style.display = '';
+      if (!answerStarted) setThinkOpen(true);
+      summary.textContent = `思考过程 · ${thinkText.length} 字`;
+      thinkBody.textContent = thinkText;
+      thinkBody.scrollTop = thinkBody.scrollHeight;
+      scroll();
+    },
+    appendAnswer(delta) {
+      answerText += delta;
+      if (!answerStarted) {
+        answerStarted = true;
+        status.remove();
+        if (!thinkTouched) setThinkOpen(false);
+      }
+      renderAnswer();
+    },
+    setAnswer(text) {
+      answerText = text;
+      renderAnswer();
+    },
+    finish() {
+      status.remove();
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      if (answerText) {
+        renderMarkdownInto(answer, answerText);
+        if (!thinkTouched) setThinkOpen(false);
+      } else if (!thinkText) {
+        answer.textContent = '（AI 未返回内容，请稍后重试）';
+      }
+      scroll();
+    },
+    fail(message) {
+      status.remove();
+      think.remove();
+      answer.remove();
+      root.classList.remove('assistant');
+      root.classList.add('error');
+      root.textContent = String(message);
+      scroll();
+    },
+  };
+}
+
+function parseSseBlock(block, onEvent) {
+  let event = 'message';
+  const data = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+  }
+  if (!data.length) return;
+  try {
+    onEvent(event, JSON.parse(data.join('\n')));
+  } catch {
+    /* 忽略无法解析的心跳/半包 */
+  }
 }
 
 function applyAiLayout() {
@@ -661,15 +781,61 @@ async function sendAi(preset) {
   $('#ai-send').disabled = true;
   aiMessage('user', text);
   input.value = '';
-  const typing = aiMessage('assistant typing', '正在读取实时市场数据并分析');
+  const stream = createAiStreamMessage();
+  let failed = false;
+  let doneReply = null;
   try {
-    const r = await api('/api/chat', { message: text });
-    typing.remove();
-    if (r.ok) aiMessage('assistant', r.reply);
-    else aiMessage('error', (r.violations ?? [{ message: '请求失败' }]).map((v) => v.message).join('\n'));
+    const res = await fetch(resolveUrl('/api/chat/stream'), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ message: text }),
+    });
+    if (res.status === 401) {
+      localStorage.removeItem(TOKEN_KEY);
+      location.href = 'login.html';
+      throw new Error('unauthorized');
+    }
+    if (!res.ok || !res.body) {
+      const data = await res.json().catch(() => ({}));
+      throw Object.assign(new Error(data.violations?.[0]?.message || data.message || '请求失败'), { data });
+    }
+
+    const handle = (event, data) => {
+      if (event === 'thinking') stream.appendThinking(data.delta || '');
+      else if (event === 'answer') stream.appendAnswer(data.delta || '');
+      else if (event === 'done') doneReply = data.reply ?? '';
+      else if (event === 'error') {
+        failed = true;
+        stream.fail(data.message || 'AI 服务暂时不可用');
+      }
+    };
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        parseSseBlock(block, handle);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) parseSseBlock(buffer, handle);
+
+    if (!failed) {
+      if (doneReply !== null) stream.setAnswer(doneReply);
+      stream.finish();
+    }
   } catch (e) {
-    typing.remove();
-    aiMessage('error', (e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
+    if (!failed) stream.fail((e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
   } finally {
     AI.busy = false;
     $('#ai-send').disabled = false;

@@ -7,7 +7,7 @@
 
 ```bash
 pnpm install
-pnpm test                 # 141 个测试（122 引擎 + 19 接口/角色/AI/前缀）
+pnpm test                 # 145 个测试（122 引擎 + 23 接口/角色/AI/前缀）
 pnpm typecheck
 
 # 打开练习台（浏览器）
@@ -118,6 +118,12 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 每次提问都会把服务器内存中的实时市场快照（全部人类账号与 60 支队伍、基荷申报与成交、
 滚动盘口与挂单、日前报价、现货价格、账单与排名）交给智能引擎，再结合最近几轮对话回答。
 支持 Enter 发送、Shift+Enter 换行、清空上下文、收起为右下角悬浮按钮。
+
+- 回答以 **SSE 流式输出**（`POST /api/chat/stream`），思考过程与正式回答分成 `thinking` /
+  `answer` 两类事件，前端用可折叠的「思考过程」面板与 Markdown 回答区分显示。
+- Markdown 由本地内置的 marked 18 + DOMPurify 渲染与消毒，不依赖外网 CDN；
+  支持标题、列表、表格、代码块、引用与链接。
+- `PT_CHAT_THINKING=low|medium|high` 可打开模型思考过程；`off` 时只显示回答。
 
 模型与密钥只从 pi 的本地配置读取，**不写入仓库**：
 

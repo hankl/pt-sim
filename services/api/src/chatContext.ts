@@ -17,8 +17,20 @@ import { perLoadRtMwh, type Game, type Human, type Role } from './game.js';
  * 聊天引擎的最小接口。生产实现见 piChat.ts（pi coding agent SDK），
  * 测试里注入假实现，避免测试调用真实模型。
  */
+export type ChatStreamEvent =
+  | { type: 'thinking'; delta: string }
+  | { type: 'answer'; delta: string };
+
 export interface ChatAgent {
   ask(userName: string, prompt: string, question?: string): Promise<string>;
+  /** 可选：流式输出思考与回答；不实现时接口退回 ask() */
+  stream?(
+    userName: string,
+    prompt: string,
+    question: string | undefined,
+    onEvent: (event: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<string>;
   reset(userName: string): Promise<void> | void;
   dispose(): void;
 }

@@ -8,7 +8,7 @@ import {
   type AgentSession,
   type ResourceLoader,
 } from '@earendil-works/pi-coding-agent';
-import { SYSTEM_PROMPT, type ChatAgent } from './chatContext.js';
+import { SYSTEM_PROMPT, type ChatAgent, type ChatStreamEvent } from './chatContext.js';
 
 /**
  * 基于 pi coding agent SDK 的对话引擎。
@@ -128,28 +128,62 @@ export function createPiChatAgent(): ChatAgent {
     return session;
   }
 
+  async function run(
+    userName: string,
+    prompt: string,
+    question: string | undefined,
+    onEvent?: (event: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const history = histories.get(userName) ?? [];
+    const recent = history.slice(-MAX_HISTORY_TURNS);
+    const historyBlock = recent.length
+      ? `【最近对话】\n${recent.map((t) => `用户：${t.question}\n助手：${t.answer}`).join('\n\n')}\n\n`
+      : '';
+    const session = await createSession();
+    let streamedAnswer = '';
+    const unsubscribe = onEvent
+      ? session.subscribe((event) => {
+          if (event.type !== 'message_update') return;
+          const update = event.assistantMessageEvent;
+          if (update.type === 'thinking_delta') onEvent({ type: 'thinking', delta: update.delta });
+          else if (update.type === 'text_delta') {
+            streamedAnswer += update.delta;
+            onEvent({ type: 'answer', delta: update.delta });
+          }
+        })
+      : undefined;
+    const abort = () => {
+      session.abort().catch(() => {});
+    };
+    const onAbort = () => abort();
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      await withTimeout(session.prompt(historyBlock + prompt), abort, CHAT_TIMEOUT_MS);
+      const reply = session.getLastAssistantText()?.trim() || streamedAnswer.trim();
+      if (!reply) throw new Error('AI 未返回内容');
+      histories.set(
+        userName,
+        [...history, { question: question ?? '', answer: reply }].slice(-MAX_HISTORY_TURNS),
+      );
+      return reply;
+    } catch (err) {
+      throw new Error(safeError(err));
+    } finally {
+      unsubscribe?.();
+      signal?.removeEventListener('abort', onAbort);
+      session.dispose();
+    }
+  }
+
   return {
     async ask(userName, prompt, question) {
-      const history = histories.get(userName) ?? [];
-      const recent = history.slice(-MAX_HISTORY_TURNS);
-      const historyBlock = recent.length
-        ? `【最近对话】\n${recent.map((t) => `用户：${t.question}\n助手：${t.answer}`).join('\n\n')}\n\n`
-        : '';
-      const session = await createSession();
-      try {
-        await withTimeout(session.prompt(historyBlock + prompt), () => void session.abort(), CHAT_TIMEOUT_MS);
-        const reply = session.getLastAssistantText()?.trim();
-        if (!reply) throw new Error('AI 未返回内容');
-        histories.set(
-          userName,
-          [...history, { question: question ?? '', answer: reply }].slice(-MAX_HISTORY_TURNS),
-        );
-        return reply;
-      } catch (err) {
-        throw new Error(safeError(err));
-      } finally {
-        session.dispose();
-      }
+      return run(userName, prompt, question);
+    },
+
+    async stream(userName, prompt, question, onEvent, signal) {
+      return run(userName, prompt, question, onEvent, signal);
     },
 
     async reset(userName) {

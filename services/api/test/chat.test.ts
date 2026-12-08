@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildApp, createAppState, type AppState } from '../src/app.js';
 import { buildChatPrompt, buildMarketSnapshot, type ChatAgent } from '../src/chatContext.js';
@@ -202,5 +203,113 @@ describe('AI 交易顾问 —— 接口', () => {
     expect(body.ok).toBe(false);
     expect(body.violations[0].code).toBe('AI_ERROR');
     expect(body.violations[0].message).not.toContain('sk-secret-should-not-leak');
+  });
+});
+describe('AI 交易顾问 —— SSE 流式输出', () => {
+  async function streamSetup() {
+    const state: AppState = createAppState(makeConfig());
+    const calls: Array<{ user: string; question?: string }> = [];
+    const agent: ChatAgent = {
+      async ask() {
+        return '非流式回复';
+      },
+      async stream(user, _prompt, question, onEvent) {
+        calls.push({ user, ...(question ? { question } : {}) });
+        onEvent({ type: 'thinking', delta: '先看全市场' });
+        onEvent({ type: 'thinking', delta: '再算边际。' });
+        onEvent({ type: 'answer', delta: '**建议**：' });
+        onEvent({ type: 'answer', delta: '煤机前两段报 340 元/MWh。' });
+        return '**建议**：煤机前两段报 340 元/MWh。';
+      },
+      async reset() {},
+      dispose() {},
+    };
+    state.chat = agent;
+    const app = buildApp(state);
+    const token = await login(app);
+    return { app, token, calls };
+  }
+
+  it('把 thinking_delta 和 answer_delta 分成不同 SSE 事件，最后发 done', async () => {
+    const { app, token, calls } = await streamSetup();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/chat/stream',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: '基荷怎么报？' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/event-stream');
+    const body = res.body;
+    expect(body).toContain('event: thinking');
+    expect(body).toContain('"delta":"先看全市场"');
+    expect(body).toContain('"delta":"再算边际。"');
+    expect(body).toContain('event: answer');
+    expect(body).toContain('"delta":"**建议**："');
+    expect(body).toContain('event: done');
+    expect(body).toContain('"reply":"**建议**：煤机前两段报 340 元/MWh。"');
+    expect(calls).toEqual([{ user: 'pc1', question: '基荷怎么报？' }]);
+  });
+
+  it('智能引擎不支持流式时退回普通 ask，仍然按 SSE 返回', async () => {
+    const state: AppState = createAppState(makeConfig());
+    state.chat = {
+      async ask() {
+        return '普通回复';
+      },
+      async reset() {},
+      dispose() {},
+    };
+    const app = buildApp(state);
+    const token = await login(app);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/chat/stream',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: '你好' },
+    });
+    expect(res.body).toContain('event: answer');
+    expect(res.body).toContain('"delta":"普通回复"');
+    expect(res.body).toContain('event: done');
+  });
+
+  it('流式过程中的异常以 error 事件返回，并脱敏', async () => {
+    const state: AppState = createAppState(makeConfig());
+    state.chat = {
+      async ask() {
+        return '';
+      },
+      async stream() {
+        throw new Error('boom sk-should-not-leak');
+      },
+      async reset() {},
+      dispose() {},
+    };
+    const app = buildApp(state);
+    const token = await login(app);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/chat/stream',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { message: '测试' },
+    });
+    expect(res.body).toContain('event: error');
+    expect(res.body).toContain('AI 服务暂时不可用');
+    expect(res.body).not.toContain('sk-should-not-leak');
+  });
+
+  it('前端已接入 Markdown 渲染库与 SSE 解析', async () => {
+    const index = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+    const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+    const marked = readFileSync(new URL('../public/vendor/marked.umd.js', import.meta.url), 'utf8');
+    const purify = readFileSync(new URL('../public/vendor/purify.min.js', import.meta.url), 'utf8');
+    expect(index).toContain('vendor/marked.umd.js');
+    expect(index).toContain('vendor/purify.min.js');
+    expect(marked.length).toBeGreaterThan(10_000);
+    expect(purify.length).toBeGreaterThan(10_000);
+    expect(appJs).toContain('renderMarkdown');
+    expect(appJs).toContain('/api/chat/stream');
+    expect(appJs).toContain('thinking');
+    expect(appJs).toContain('getReader');
   });
 });
