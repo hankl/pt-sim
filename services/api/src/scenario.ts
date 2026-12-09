@@ -32,7 +32,6 @@ import {
   type SpotUnit,
   type SettlementResult,
 } from '@pt/engine';
-import { BOT_ROLLING_PRICE_MAX, BOT_ROLLING_PRICE_MIN, botRollingPriceX10, botRollingQty } from './botStrategy.js';
 
 export const TEAMS = 30;
 export const INTERVALS = 96;
@@ -251,85 +250,6 @@ export function rollingResources(): RollingResource[] {
     out.push({ resourceId: loadId(i), teamId: `RET${i}`, kind: 'LOAD' });
   }
   return out;
-}
-
-/**
- * 基荷出清后重建滚动市场：把基荷净仓位作为 Q0 灌进去，
- * 再让机器人挂单（机器人的量价来自各自 base 成交量）。
- */
-export function startRolling(session: SessionState, seed = 7): void {
-  const rand = mulberry32(seed);
-  const base = session.baseResult!;
-  const fillOf = new Map(base.fills.map((f) => [f.resourceId, f.qty]));
-
-  const market = new RollingMarket({
-    sessionId: 'PRACTICE',
-    resources: rollingResources(),
-    publishedPosition: (resourceId, blockNo) => {
-      // 基荷合约全天均分 → 单个四小时标的的已发布净仓位 = 全天成交 / 6
-      const day = fillOf.get(resourceId) ?? 0;
-      const perBlock = Math.round((day * 16) / INTERVALS);
-      void blockNo;
-      return mwh(perBlock);
-    },
-    flipCooldownSec: ROLLING.flipCooldownSec,
-  });
-
-  // 机器人挂单：围绕预期现货价，每个标的一单；部分发电商换向买回，形成双边盘口
-  const now = Date.now();
-  for (let block = 0; block < 6; block++) {
-    for (let i = 1; i <= TEAMS; i++) {
-      const team = `GEN${i}`;
-      if (session.role === 'GEN' && session.myTeamId === team) continue;
-      // 每 5 个发电商中有 1 个在午后的标的换向买回（演示换向 + 提供买盘深度）
-      const flips = i % 5 === 0 && block >= 2;
-      if (flips) {
-        try {
-          market.flipDirection(team, block, now + block * 1000 + i);
-        } catch {
-          /* 冷却中则跳过 */
-        }
-      }
-      for (const unitId of [coalId(i), gasId(i)]) {
-        const bucket = market.directionOf(team, block) === 'FORWARD' ? 'FORWARD' : 'REVERSE';
-        const quota = market.quota(unitId, block);
-        const maxAvail = bucket === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
-        const qty = botRollingQty(maxAvail, quota.qcapU / MWH, rand);
-        if (qty <= 0) continue;
-        try {
-          market.submit({
-            resourceId: unitId,
-            blockNo: block,
-            priceX10: botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, rand),
-            qty,
-            nowMs: now + block * 1000 + i,
-          });
-        } catch {
-          /* 额度不足则跳过 */
-        }
-      }
-    }
-    for (let i = 1; i <= TEAMS; i++) {
-      const team = `RET${i}`;
-      if (session.role === 'RET' && session.myTeamId === team) continue;
-      const quota = market.quota(loadId(i), block);
-      const qty = botRollingQty(quota.maxForwardOrderMwh, quota.qcapU / MWH, rand);
-      if (qty <= 0) continue;
-      try {
-        market.submit({
-          resourceId: loadId(i),
-          blockNo: block,
-          priceX10: botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, rand),
-          qty,
-          nowMs: now + 500 + block * 1000 + i,
-        });
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }
-  session.market = market;
-  session.phase = 'ROLLING';
 }
 
 // ─────────────────────────── 结算装配 ───────────────────────────
