@@ -7,7 +7,7 @@
 
 ```bash
 pnpm install
-pnpm test                 # 164 个测试（124 引擎 + 40 接口/角色/AI/机器人拆量/换向冷却/我的成交/冻结参考/场次持久化/前缀）
+pnpm test                 # 168 个测试（124 引擎 + 44 接口/角色/AI/机器人拆量/换向冷却/我的成交/冻结参考/场次持久化/场次查询/多人同步/前缀）
 pnpm typecheck
 
 # 打开练习台（浏览器）
@@ -104,6 +104,11 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 会实时落盘到 `services/api/data/sessions.sqlite` 的 `live_game` 表，服务重启后自动接回上一场，
 刷新浏览器更不会丢数据。要清空重开，点页面上的「重开一场」即可。
 `PT_SESSION_DB=/path/to/sessions.sqlite` 可改落盘位置。
+
+**多人场次自动同步**：出清是场次级操作，任一玩家点击「出清」后，其他玩家的页面会每 3 秒
+轮询一次 `/api/session`，检测到 phase 推进后自动切到下一阶段（基荷 → 滚动 → 日前 → 结算），
+不需要手动刷新；切回浏览器标签页时也会立即补一次。其他账号的申报状态（`pendingBase` /
+`pendingDa`）同样会实时更新。
 
 ### 设置页（`/settings.html`）
 

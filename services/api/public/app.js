@@ -39,7 +39,7 @@ async function api(path, body, method) {
 
 if (!getToken()) location.href = 'login.html';
 
-const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null, myTrades: null, myTradesError: null, flipRemain: 0, flipTimer: null };
+const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null, myTrades: null, myTradesError: null, flipRemain: 0, flipTimer: null, pollTimer: null, polling: false, booting: false };
 const AI = {
   open: localStorage.getItem('pt-ai-open') !== '0',
   width: Math.min(640, Math.max(300, Number(localStorage.getItem('pt-ai-width')) || 380)),
@@ -100,6 +100,28 @@ $('#reset').addEventListener('click', async () => {
   await boot();
 });
 
+const PHASE_LABEL = { BASE: '① 基荷', ROLLING: '② 滚动', DA: '③ 日前', DONE: '④ 已出清' };
+const PHASE_ORDER = ['BASE', 'ROLLING', 'DA', 'DONE'];
+const PHASE_TAB = { ROLLING: 'rolling', DA: 'da', DONE: 'result' };
+
+function renderPhaseBadge(phase) {
+  const badge = $('#phase');
+  if (!badge) return;
+  badge.textContent = PHASE_LABEL[phase] ?? phase;
+  badge.classList.toggle('on', phase !== 'BASE');
+}
+
+function activeTab() {
+  return document.querySelector('.page.active')?.id?.replace(/^tab-/, '') ?? 'base';
+}
+
+/** 轻量提示：其他玩家的出清动作把场次推进到下一阶段 */
+function toast(msg) {
+  const node = el('div', { class: 'toast' }, msg);
+  document.body.append(node);
+  setTimeout(() => node.remove(), 6000);
+}
+
 function renderPending() {
   const s = state.session;
   const el0 = $('#pending');
@@ -128,6 +150,15 @@ function renderRoleSelect() {
 }
 
 async function boot() {
+  state.booting = true;
+  try {
+    await bootInner();
+  } finally {
+    state.booting = false;
+  }
+}
+
+async function bootInner() {
   state.me = await api('/api/me');
   const prevSession = state.session;
   state.session = await api('/api/session');
@@ -155,9 +186,7 @@ async function boot() {
   } else {
     $('#side-anchor').append(el('div', { class: 'muted' }, '负荷实时曲线已冻结，可按 90%~110% 申报'));
   }
-  const phase = $('#phase');
-  phase.textContent = { BASE: '① 基荷', ROLLING: '② 滚动', DA: '③ 日前', DONE: '④ 已出清' }[state.session.phase];
-  phase.classList.toggle('on', state.session.phase !== 'BASE');
+  renderPhaseBadge(state.session.phase);
   await loadBase();
   await loadBook();
   state.results = null;
@@ -465,20 +494,34 @@ async function runBase() {
   const dirty = dirtyBaseResources();
   const warn = dirty.length ? `⚠ 以下资源有未提交的修改：${dirty.join('、')}。\n\n` : '';
   if (!confirm(`${warn}出清只使用各资源已提交的申报，不会提交当前填写内容。\n未提交的资源不参与出清。继续出清？`)) return;
-  let r = await api('/api/run/base', {});
-  if (r.ok === false && r.pending?.length) {
-    if (!confirm(`${r.message}\n\n仍要强制出清吗？未申报的资源将不参与出清。`)) return;
-    r = await api('/api/run/base', { force: true });
+  try {
+    let r = await api('/api/run/base', {});
+    if (r.ok === false && r.pending?.length) {
+      if (!confirm(`${r.message}\n\n仍要强制出清吗？未申报的资源将不参与出清。`)) return;
+      r = await api('/api/run/base', { force: true });
+    }
+    $('#base-out').innerHTML = '';
+    $('#base-out').append(
+      el('div', { class: 'card' },
+        el('p', {}, `基荷出清完成：${r.volume.toLocaleString()} MWh @ ${price(r.priceC)} 元/MWh`),
+        el('p', { class: 'muted' }, r.mine.length ? r.mine.map((m) => `${m.resourceId} 成交 ${m.qty.toLocaleString()} MWh`).join('；') : '本队未成交'),
+        el('p', { class: 'muted' }, '已进入② 四小时滚动撮合，机器人盘口已就位。'),
+      ),
+    );
+    await boot();
+    setActive('rolling');
+  } catch (e) {
+    const violations = e.data?.violations ?? [{ message: e.message }];
+    // 其他玩家抢先出清：同步到最新阶段并自动进入滚动
+    if (violations.some((v) => v.code === 'PHASE_INVALID')) {
+      await boot();
+      renderPhaseBadge(state.session.phase);
+      if (state.session.phase === 'ROLLING') setActive('rolling');
+      toast('基荷已由其他玩家出清，已同步到② 滚动撮合');
+    } else {
+      alert(violations.map((v) => v.message).join('\n'));
+    }
   }
-  $('#base-out').innerHTML = '';
-  $('#base-out').append(
-    el('div', { class: 'card' },
-      el('p', {}, `基荷出清完成：${r.volume.toLocaleString()} MWh @ ${price(r.priceC)} 元/MWh`),
-      el('p', { class: 'muted' }, r.mine.length ? r.mine.map((m) => `${m.resourceId} 成交 ${m.qty.toLocaleString()} MWh`).join('；') : '本队未成交'),
-      el('p', { class: 'muted' }, '已进入② 四小时滚动撮合，机器人盘口已就位。'),
-    ),
-  );
-  await boot();
 }
 
 /* ───────────── ② 滚动 ───────────── */
@@ -1230,8 +1273,66 @@ function initAi() {
   });
 }
 
+/* ───────────── 场次轮询：别人出清后自动进入下一阶段 ───────────── */
+async function pollSession() {
+  if (document.hidden || state.booting || state.polling) return;
+  state.polling = true;
+  try {
+    const s = await api('/api/session');
+    const prev = state.session;
+    if (!prev) {
+      state.session = s;
+      renderPhaseBadge(s.phase);
+      return;
+    }
+    // 场次被重开 / 设置页改了账号：整页重新初始化
+    if (s.name !== prev.name || s.createdAt !== prev.createdAt) {
+      await boot();
+      toast('场次已重开，已同步最新状态');
+      return;
+    }
+
+    const phaseChanged = s.phase !== prev.phase;
+    const rolesChanged = JSON.stringify(s.roles ?? null) !== JSON.stringify(prev.roles ?? null);
+    state.session = s;
+    renderPending();
+    renderPhaseBadge(s.phase);
+    if (rolesChanged) renderRoleSelect();
+    if (!phaseChanged) return;
+
+    const from = PHASE_ORDER.indexOf(prev.phase);
+    const to = PHASE_ORDER.indexOf(s.phase);
+    if (to <= from) {
+      await boot();
+      return;
+    }
+
+    const ahead = {
+      ROLLING: '其他玩家已完成基荷出清，进入② 滚动撮合',
+      DA: '其他玩家已结束滚动撮合，进入③ 日前申报',
+      DONE: '其他玩家已完成现货出清，进入④ 结算',
+    }[s.phase] ?? `场次已推进到 ${s.phase}`;
+    toast(ahead);
+    const target = PHASE_TAB[s.phase];
+    if (target) setActive(target);
+  } catch (e) {
+    if (e?.status !== 401 && e?.message !== 'unauthorized') console.warn('[poll] 场次轮询失败', e);
+  } finally {
+    state.polling = false;
+  }
+}
+
+function startSessionPolling() {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(pollSession, 3000);
+  // 切回标签页时立即补一次，不用等到下一个 3 秒
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollSession();
+  });
+}
+
 initAi();
-boot().catch((e) => {
+boot().then(startSessionPolling).catch((e) => {
   console.error('[boot] 初始化失败', e);
   const msg = e?.data?.message || e?.message || '未知错误';
   for (const sel of ['#result', '#base-out']) {

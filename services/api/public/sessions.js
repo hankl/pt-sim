@@ -32,7 +32,12 @@ async function api(path, body, method) {
     throw new Error('unauthorized');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.message || 'request failed'), { data });
+  if (!res.ok) {
+    throw Object.assign(new Error(data.message || data.error || `request failed (HTTP ${res.status})`), {
+      status: res.status,
+      data,
+    });
+  }
   return data;
 }
 
@@ -342,8 +347,15 @@ async function boot() {
       $('#session-detail').innerHTML = '<p class="muted">暂无历史场次。</p>';
     }
   } catch (e) {
+    const missingRoute = e.status === 404 && /not found/i.test(e.message);
+    const msg = missingRoute
+      ? `场次接口不可用（${e.message}）：当前 API 进程可能还是旧版本。请重启 API 服务（pnpm api）后再刷新；静态页面会立即更新，但新增接口需要重启进程。`
+      : e.message;
     $('#session-detail').innerHTML = '';
-    $('#session-detail').append(el('p', { class: 'err' }, e.message));
+    $('#session-detail').append(
+      el('p', { class: 'err' }, msg),
+      el('button', { class: 'btn ghost', onclick: () => boot() }, '重试'),
+    );
   }
 }
 
