@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BOT_ROLLING_PRICE_MAX, BOT_ROLLING_PRICE_MIN } from './botStrategy.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -22,11 +23,45 @@ export interface GameConfig {
   users: UserConfig[];
   /** 机器人是否自动视为「已申报」（默认 true） */
   botAutoReady: boolean;
+  /** 机器人滚动挂单报价下限（元/MWh），缺省 100 */
+  botRollingPriceMin?: number;
+  /** 机器人滚动挂单报价上限（元/MWh），缺省 900 */
+  botRollingPriceMax?: number;
+}
+
+/** 取生效的机器人滚动报价区间（未配置时用默认值） */
+export function botRollingPriceRange(cfg: GameConfig): { min: number; max: number } {
+  return {
+    min: cfg.botRollingPriceMin ?? BOT_ROLLING_PRICE_MIN,
+    max: cfg.botRollingPriceMax ?? BOT_ROLLING_PRICE_MAX,
+  };
+}
+
+/** 校验并规整机器人滚动报价区间（元/MWh，保留 1 位小数） */
+export function checkBotRollingPriceRange(
+  minRaw: unknown,
+  maxRaw: unknown,
+): { min: number; max: number; violations: Array<{ code: string; message: string }> } {
+  const min = Number(minRaw);
+  const max = Number(maxRaw);
+  const violations: Array<{ code: string; message: string }> = [];
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    violations.push({ code: 'BOT_PRICE_INVALID', message: '机器人滚动报价区间须为数字' });
+  } else {
+    if (min < BOT_ROLLING_PRICE_MIN || max > BOT_ROLLING_PRICE_MAX) {
+      violations.push({
+        code: 'BOT_PRICE_RANGE',
+        message: `机器人滚动报价区间须在 ${BOT_ROLLING_PRICE_MIN}~${BOT_ROLLING_PRICE_MAX} 元/MWh 之内`,
+      });
+    }
+    if (min > max) violations.push({ code: 'BOT_PRICE_ORDER', message: '机器人滚动报价下限不能大于上限' });
+  }
+  return { min: Math.round(min * 10) / 10, max: Math.round(max * 10) / 10, violations };
 }
 
 /** 运行时配置（含口令），默认路径 config/game.json；该文件已 gitignore，不进仓库 */
 function configPath(): string {
-  return join(__dirname, '..', 'config', 'game.json');
+  return process.env.PT_GAME_CONFIG?.trim() || join(__dirname, '..', 'config', 'game.json');
 }
 
 /** 仓库内的无口令模板，运行时配置不存在时回退到这里 */
@@ -64,6 +99,8 @@ export function saveGameConfig(cfg: GameConfig): void {
     retTeams: cfg.retTeams,
     defaultPassword: cfg.defaultPassword,
     botAutoReady: cfg.botAutoReady,
+    botRollingPriceMin: cfg.botRollingPriceMin ?? BOT_ROLLING_PRICE_MIN,
+    botRollingPriceMax: cfg.botRollingPriceMax ?? BOT_ROLLING_PRICE_MAX,
     users: cfg.users.map((u) => ({
       name: u.name,
       ...(u.team ? { team: u.team } : {}),
@@ -91,6 +128,8 @@ export function loadGameConfig(): GameConfig {
     defaultPassword: process.env.PT_PASSWORD?.trim() || file.defaultPassword || '',
     users: file.users ?? [{ name: 'pc1' }, { name: 'pc2' }, { name: 'pc3' }],
     botAutoReady: file.botAutoReady ?? true,
+    botRollingPriceMin: file.botRollingPriceMin ?? BOT_ROLLING_PRICE_MIN,
+    botRollingPriceMax: file.botRollingPriceMax ?? BOT_ROLLING_PRICE_MAX,
   };
 
   if (!cfg.defaultPassword) {

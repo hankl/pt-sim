@@ -33,8 +33,8 @@ import {
   type SpotClearingResult,
   type SpotUnit,
 } from '@pt/engine';
-import { botRollingQty } from './botStrategy.js';
-import { assignTeams, type GameConfig, type UserConfig } from './config.js';
+import { botRollingPriceX10, botRollingQty } from './botStrategy.js';
+import { assignTeams, botRollingPriceRange, type GameConfig, type UserConfig } from './config.js';
 
 export const INTERVALS = 96;
 export const TEAMS_PER_SIDE = 30;
@@ -442,11 +442,11 @@ export function startRolling(game: Game, seed = 7): void {
   });
 
   const now = Date.now();
+  const priceRange = botRollingPriceRange(game.cfg);
   for (let block = 0; block < 6; block++) {
     for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
       const team = `GEN${i}`;
       if (game.humanByTeam.has(team)) continue; // 人类队伍自己下单
-      const spot = 385 + rand() * 50;
       const flips = i % 5 === 0 && block >= 2;
       if (flips) {
         try {
@@ -466,7 +466,7 @@ export function startRolling(game: Game, seed = 7): void {
           market.submit({
             resourceId: unitId,
             blockNo: block,
-            priceX10: clampPrice10(spot * (flips ? 0.95 : 1 + (rand() - 0.5) * 0.04)),
+            priceX10: botRollingPriceX10(priceRange.min, priceRange.max, rand),
             qty,
             nowMs: now + block * 1000 + i,
           });
@@ -478,7 +478,6 @@ export function startRolling(game: Game, seed = 7): void {
     for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
       const team = `RET${i}`;
       if (game.humanByTeam.has(team)) continue;
-      const spot = 385 + rand() * 50;
       const quota = market.quota(loadId(i), block);
       const qty = botRollingQty(quota.maxForwardOrderMwh, quota.qcapU / MWH, rand);
       if (qty <= 0) continue;
@@ -486,7 +485,7 @@ export function startRolling(game: Game, seed = 7): void {
         market.submit({
           resourceId: loadId(i),
           blockNo: block,
-          priceX10: clampPrice10(spot),
+          priceX10: botRollingPriceX10(priceRange.min, priceRange.max, rand),
           qty,
           nowMs: now + 500 + block * 1000 + i,
         });

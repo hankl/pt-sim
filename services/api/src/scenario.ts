@@ -32,7 +32,7 @@ import {
   type SpotUnit,
   type SettlementResult,
 } from '@pt/engine';
-import { botRollingQty } from './botStrategy.js';
+import { BOT_ROLLING_PRICE_MAX, BOT_ROLLING_PRICE_MIN, botRollingPriceX10, botRollingQty } from './botStrategy.js';
 
 export const TEAMS = 30;
 export const INTERVALS = 96;
@@ -281,7 +281,6 @@ export function startRolling(session: SessionState, seed = 7): void {
     for (let i = 1; i <= TEAMS; i++) {
       const team = `GEN${i}`;
       if (session.role === 'GEN' && session.myTeamId === team) continue;
-      const spot = 385 + rand() * 50;
       // 每 5 个发电商中有 1 个在午后的标的换向买回（演示换向 + 提供买盘深度）
       const flips = i % 5 === 0 && block >= 2;
       if (flips) {
@@ -301,7 +300,7 @@ export function startRolling(session: SessionState, seed = 7): void {
           market.submit({
             resourceId: unitId,
             blockNo: block,
-            priceX10: clampPrice10(spot * (flips ? 0.95 : 1 + (rand() - 0.5) * 0.04)),
+            priceX10: botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, rand),
             qty,
             nowMs: now + block * 1000 + i,
           });
@@ -313,7 +312,6 @@ export function startRolling(session: SessionState, seed = 7): void {
     for (let i = 1; i <= TEAMS; i++) {
       const team = `RET${i}`;
       if (session.role === 'RET' && session.myTeamId === team) continue;
-      const spot = 385 + rand() * 50;
       const quota = market.quota(loadId(i), block);
       const qty = botRollingQty(quota.maxForwardOrderMwh, quota.qcapU / MWH, rand);
       if (qty <= 0) continue;
@@ -321,7 +319,7 @@ export function startRolling(session: SessionState, seed = 7): void {
         market.submit({
           resourceId: loadId(i),
           blockNo: block,
-          priceX10: clampPrice10(spot),
+          priceX10: botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, rand),
           qty,
           nowMs: now + 500 + block * 1000 + i,
         });

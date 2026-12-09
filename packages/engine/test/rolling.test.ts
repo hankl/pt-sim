@@ -364,7 +364,10 @@ describe('申报校验', () => {
 
   it('价格越界 → PRICE_RANGE', () => {
     const m = makeMarket();
-    expect(() => m.submit({ resourceId: '煤A', blockNo: BLOCK, priceX10: 1_999, nowMs: tick(), qty: 2 })).toThrow(
+    expect(() => m.submit({ resourceId: '煤A', blockNo: BLOCK, priceX10: 999, nowMs: tick(), qty: 2 })).toThrow(
+      /PRICE_RANGE/,
+    );
+    expect(() => m.submit({ resourceId: '煤A', blockNo: BLOCK, priceX10: 9_001, nowMs: tick(), qty: 2 })).toThrow(
       /PRICE_RANGE/,
     );
   });

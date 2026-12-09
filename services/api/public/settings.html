@@ -76,6 +76,25 @@
             </div>
 
             <div class="panel">
+              <div class="panel-title">机器人策略</div>
+              <div class="card">
+                <div class="row">
+                  <div class="actions">
+                    <label for="bot-price-min" class="muted">滚动挂单报价区间</label>
+                    <input id="bot-price-min" type="number" min="100" max="900" step="1" value="100" style="width:100px" />
+                    <span class="muted">~</span>
+                    <input id="bot-price-max" type="number" min="100" max="900" step="1" value="900" style="width:100px" />
+                    <span class="muted">元/MWh</span>
+                  </div>
+                </div>
+                <p class="hint" style="margin:10px 0 0">
+                  机器人滚动撮合时在区间内均匀随机报价（默认 100~900 元/MWh，可设范围 100~900）。
+                  修改后需保存并重开场次才生效。
+                </p>
+              </div>
+            </div>
+
+            <div class="panel">
               <div class="panel-title">真实用户账号</div>
               <div class="row" style="margin-bottom:10px">
                 <div class="actions">

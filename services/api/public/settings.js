@@ -60,6 +60,8 @@ function render() {
   $('#real-users').value = state.users.length;
   $('#real-users').max = cfg.totalTeams;
   $('#default-password').textContent = cfg.defaultPassword;
+  $('#bot-price-min').value = cfg.botRollingPriceMin;
+  $('#bot-price-max').value = cfg.botRollingPriceMax;
   $('#phase').textContent = phaseLabel(cfg.phase);
   $('#side-phase').textContent = `${cfg.sessionName ?? ''} ${phaseLabel(cfg.phase)} · ${state.users.length} 人类 / ${Math.max(0, cfg.totalTeams - state.users.length)} 机器人`;
   $('#user-name').textContent = `${state.me} · 设置`;
@@ -171,6 +173,8 @@ $('#save').addEventListener('click', async () => {
 
   const payload = {
     defaultPassword: $('#default-password-input').value.trim() || state.cfg.defaultPassword,
+    botRollingPriceMin: Number($('#bot-price-min').value),
+    botRollingPriceMax: Number($('#bot-price-max').value),
     users: state.users.map((u) => ({
       name: u.name.trim(),
       role: u.role,

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { botRollingQty, BOT_ROLLING_STEP_MWH } from '../src/botStrategy.js';
+import {
+  BOT_ROLLING_PRICE_MAX,
+  BOT_ROLLING_PRICE_MIN,
+  BOT_ROLLING_STEP_MWH,
+  botRollingPriceX10,
+  botRollingQty,
+} from '../src/botStrategy.js';
 import { createAppState } from '../src/app.js';
 import { runBase } from '../src/game.js';
 import type { GameConfig } from '../src/config.js';
@@ -66,6 +72,40 @@ describe('机器人滚动挂单拆量', () => {
       const levels = [...depth.bids, ...depth.asks];
       expect(levels.length).toBeGreaterThan(0);
       expect(Math.max(...levels.map((l) => l.qty))).toBeGreaterThanOrEqual(500);
+    }
+  });
+});
+describe('机器人滚动挂单报价区间', () => {
+  it('区间内均匀随机，返回整数 priceX10', () => {
+    expect(botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, seeded([0]))).toBe(BOT_ROLLING_PRICE_MIN * 10);
+    expect(botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, seeded([1]))).toBe(BOT_ROLLING_PRICE_MAX * 10);
+    for (const r of [0.1, 0.33, 0.5, 0.77, 0.99]) {
+      const p = botRollingPriceX10(BOT_ROLLING_PRICE_MIN, BOT_ROLLING_PRICE_MAX, seeded([r]));
+      expect(p).toBeGreaterThanOrEqual(BOT_ROLLING_PRICE_MIN * 10);
+      expect(p).toBeLessThanOrEqual(BOT_ROLLING_PRICE_MAX * 10);
+      expect(Number.isInteger(p)).toBe(true);
+    }
+  });
+
+  it('默认盘口的每一笔挂单都落在 100~900 元/MWh', () => {
+    const state = createAppState(makeConfig());
+    runBase(state.game);
+    const prices = state.game.market.restingOrders().map((o) => o.priceX10);
+    expect(prices.length).toBeGreaterThan(0);
+    for (const p of prices) {
+      expect(p).toBeGreaterThanOrEqual(BOT_ROLLING_PRICE_MIN * 10);
+      expect(p).toBeLessThanOrEqual(BOT_ROLLING_PRICE_MAX * 10);
+    }
+  });
+
+  it('配置的窄区间会生效', () => {
+    const state = createAppState({ ...makeConfig(), botRollingPriceMin: 300, botRollingPriceMax: 320 });
+    runBase(state.game);
+    const prices = state.game.market.restingOrders().map((o) => o.priceX10);
+    expect(prices.length).toBeGreaterThan(0);
+    for (const p of prices) {
+      expect(p).toBeGreaterThanOrEqual(3_000);
+      expect(p).toBeLessThanOrEqual(3_200);
     }
   });
 });

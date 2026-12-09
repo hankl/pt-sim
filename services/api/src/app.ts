@@ -12,7 +12,7 @@ import {
   type Declaration,
   type GenBid,
 } from '@pt/engine';
-import { assignTeams, loadGameConfig, saveGameConfig, type GameConfig, type UserConfig } from './config.js';
+import { assignTeams, botRollingPriceRange, checkBotRollingPriceRange, loadGameConfig, saveGameConfig, type GameConfig, type UserConfig } from './config.js';
 import { Auth } from './auth.js';
 import { ChatStore } from './chatStore.js';
 import { buildChatPrompt, type ChatAgent } from './chatContext.js';
@@ -216,11 +216,14 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
 
   function settingsView() {
     const assigned = assignTeams(state.cfg);
+    const botPrice = botRollingPriceRange(state.cfg);
     return {
       totalTeams: state.cfg.totalTeams,
       genTeams: state.cfg.genTeams,
       retTeams: state.cfg.retTeams,
       defaultPassword: state.cfg.defaultPassword,
+      botRollingPriceMin: botPrice.min,
+      botRollingPriceMax: botPrice.max,
       sessionName: state.game.name,
       realUsers: assigned.length,
       agents: Math.max(0, state.cfg.totalTeams - assigned.length),
@@ -362,7 +365,14 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     return settingsView();
   });
 
-  app.put<{ Body: { users?: Array<{ name?: string; role?: string; password?: string | null }>; defaultPassword?: string } }>(
+  app.put<{
+    Body: {
+      users?: Array<{ name?: string; role?: string; password?: string | null }>;
+      defaultPassword?: string;
+      botRollingPriceMin?: number;
+      botRollingPriceMax?: number;
+    };
+  }>(
     '/api/settings',
     async (req) => {
       requireHuman(req);
@@ -373,6 +383,13 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
 
       const defaultPassword = (body.defaultPassword ?? state.cfg.defaultPassword).trim();
       if (defaultPassword.length < 4) violations.push({ code: 'PASSWORD_TOO_SHORT', message: '统一口令至少 4 位' });
+
+      const currentRange = botRollingPriceRange(state.cfg);
+      const priceRange = checkBotRollingPriceRange(
+        body.botRollingPriceMin ?? currentRange.min,
+        body.botRollingPriceMax ?? currentRange.max,
+      );
+      violations.push(...priceRange.violations);
 
       const users: UserConfig[] = [];
       const seen = new Set<string>();
@@ -403,7 +420,13 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       if (retCount > state.cfg.retTeams) violations.push({ code: 'RET_FULL', message: `售电商 ${retCount} 个，超过 ${state.cfg.retTeams} 支队伍` });
       if (violations.length > 0) return { ok: false, violations };
 
-      const next: GameConfig = { ...state.cfg, defaultPassword, users };
+      const next: GameConfig = {
+        ...state.cfg,
+        defaultPassword,
+        users,
+        botRollingPriceMin: priceRange.min,
+        botRollingPriceMax: priceRange.max,
+      };
       try {
         assignTeams(next);
       } catch (e) {

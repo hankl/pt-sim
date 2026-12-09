@@ -3,9 +3,20 @@
   "genTeams": 30,
   "retTeams": 30,
   "botAutoReady": true,
+  "botRollingPriceMin": 100,
+  "botRollingPriceMax": 900,
   "users": [
-    { "name": "pc3", "role": "RET" },
-    { "name": "pc1", "role": "GEN" },
-    { "name": "pc2", "role": "GEN" }
+    {
+      "name": "pc3",
+      "role": "RET"
+    },
+    {
+      "name": "pc1",
+      "role": "GEN"
+    },
+    {
+      "name": "pc2",
+      "role": "GEN"
+    }
   ]
 }

@@ -115,8 +115,8 @@ export const BASE_AUCTION = {
 export const ROLLING = {
   minOrderQtyMwh: 2,
   qtyStepMwh: 1,
-  priceMinX10: 2_000,
-  priceMaxX10: 8_000,
+  priceMinX10: 1_000,
+  priceMaxX10: 9_000,
   priceStepX10: 1,
   capacityRatio: 1,
   allowFlip: true,

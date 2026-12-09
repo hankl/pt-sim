@@ -18,6 +18,20 @@ export const BOT_ROLLING_QUOTA_FRACTION = 0.5;
 /** 目标量的上下抖动幅度 */
 const BOT_ROLLING_JITTER = 0.1;
 
+/**
+ * 机器人滚动挂单的报价区间（元/MWh），可在「比赛设置」页调整。
+ * 必须在引擎允许的滚动价格区间内（ROLLING.priceMinX10/priceMaxX10）。
+ */
+export const BOT_ROLLING_PRICE_MIN = 100;
+export const BOT_ROLLING_PRICE_MAX = 900;
+
+/** 区间内均匀随机的挂单价（返回 priceX10 = 元/MWh × 10） */
+export function botRollingPriceX10(minYuan: number, maxYuan: number, rand: () => number): number {
+  const lo = Math.min(minYuan, maxYuan);
+  const hi = Math.max(minYuan, maxYuan);
+  return Math.round((lo + rand() * (hi - lo)) * 10);
+}
+
 export function botRollingQty(maxAvailMwh: number, blockQuotaMwh: number, rand: () => number): number {
   if (maxAvailMwh <= 0 || blockQuotaMwh <= 0) return 0;
 
