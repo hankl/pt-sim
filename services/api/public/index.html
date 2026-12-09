@@ -33,6 +33,9 @@
         </button>
 
         <div class="nav-group-title">管理</div>
+        <a class="nav-item" href="sessions.html">
+          <span class="ico">◷</span><span>场次查询</span>
+        </a>
         <a class="nav-item" href="settings.html">
           <span class="ico">⚙</span><span>比赛设置</span>
         </a>
@@ -48,6 +51,7 @@
         <header class="topbar">
           <div class="crumbs" id="crumbs">首页 / 中长期交易 / 集中竞价申报</div>
           <div class="top-right">
+            <span id="session-name" class="badge" title="当前场次">—</span>
             <span id="phase" class="badge">—</span>
             <select id="role" class="select">
               <option value="GEN">发电商</option>
@@ -90,6 +94,8 @@
                 </div>
               </div>
               <div id="base-out" class="out"></div>
+              <div class="sub-title">我的成交</div>
+              <div id="my-trades-base"></div>
             </div>
           </section>
 
@@ -120,6 +126,8 @@
                   <div id="order-form"></div>
                   <div id="quota" class="out"></div>
                   <div id="my-orders" class="out"></div>
+                  <div class="sub-title">我的成交</div>
+                  <div id="my-trades-rolling"></div>
                   <div class="sub-title">最新成交</div>
                   <div id="trades"></div>
                 </div>
@@ -140,9 +148,12 @@
               <p class="hint">
                 发电：1~5 段，首段从 0 起、首段终点 ≥ 最小技术出力、末段终点 = 有效最大出力、价格非递减。<br />
                 售电：96 点电量，可报区间为冻结实时电量的 90%~110%（结算免回收区间是 95%~105%，两者不同）。
+                每个时段旁列出「冻 = 冻结实时电量」，并实时显示本单申报比例，便于微调。
               </p>
               <div id="da-form"></div>
               <div id="da-out" class="out"></div>
+              <div class="sub-title">我的成交</div>
+              <div id="my-trades-spot"></div>
             </div>
           </section>
 
@@ -156,6 +167,7 @@
             </div>
             <div class="panel">
               <div class="panel-title">本人逐日账单</div>
+              <div id="my-trades-result" class="out"></div>
               <div id="result"></div>
             </div>
           </section>

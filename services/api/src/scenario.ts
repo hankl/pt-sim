@@ -19,6 +19,7 @@ import {
   rollingContractCurve,
   settleDay,
   systemLoadMwh,
+  ROLLING,
   RollingMarket,
   type ClearingResult,
   type ContractLot,
@@ -31,6 +32,7 @@ import {
   type SpotUnit,
   type SettlementResult,
 } from '@pt/engine';
+import { botRollingQty } from './botStrategy.js';
 
 export const TEAMS = 30;
 export const INTERVALS = 96;
@@ -225,7 +227,7 @@ export function createSession(role: Role, seed = 20261206): SessionState {
     sessionId: 'PRACTICE',
     resources: rollingResources(),
     publishedPosition: () => 0, // 基荷结果出来后由 server 侧刷新（见 refreshPublished）
-    flipCooldownSec: 3,
+    flipCooldownSec: ROLLING.flipCooldownSec,
   });
   const session: SessionState = {
     id: `S-${Date.now()}`,
@@ -270,7 +272,7 @@ export function startRolling(session: SessionState, seed = 7): void {
       void blockNo;
       return mwh(perBlock);
     },
-    flipCooldownSec: 3,
+    flipCooldownSec: ROLLING.flipCooldownSec,
   });
 
   // 机器人挂单：围绕预期现货价，每个标的一单；部分发电商换向买回，形成双边盘口
@@ -290,12 +292,17 @@ export function startRolling(session: SessionState, seed = 7): void {
         }
       }
       for (const unitId of [coalId(i), gasId(i)]) {
+        const bucket = market.directionOf(team, block) === 'FORWARD' ? 'FORWARD' : 'REVERSE';
+        const quota = market.quota(unitId, block);
+        const maxAvail = bucket === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
+        const qty = botRollingQty(maxAvail, quota.qcapU / MWH, rand);
+        if (qty <= 0) continue;
         try {
           market.submit({
             resourceId: unitId,
             blockNo: block,
             priceX10: clampPrice10(spot * (flips ? 0.95 : 1 + (rand() - 0.5) * 0.04)),
-            qty: 10 + Math.floor(rand() * 16),
+            qty,
             nowMs: now + block * 1000 + i,
           });
         } catch {
@@ -307,12 +314,15 @@ export function startRolling(session: SessionState, seed = 7): void {
       const team = `RET${i}`;
       if (session.role === 'RET' && session.myTeamId === team) continue;
       const spot = 385 + rand() * 50;
+      const quota = market.quota(loadId(i), block);
+      const qty = botRollingQty(quota.maxForwardOrderMwh, quota.qcapU / MWH, rand);
+      if (qty <= 0) continue;
       try {
         market.submit({
           resourceId: loadId(i),
           blockNo: block,
           priceX10: clampPrice10(spot),
-          qty: 20 + Math.floor(rand() * 25),
+          qty,
           nowMs: now + 500 + block * 1000 + i,
         });
       } catch {

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/ptsim/" />
+    <title>场次查询 · 电力交易练习台</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark">⚡</span>
+          <span class="brand-text">电力交易练习台</span>
+        </div>
+
+        <div class="nav-group-title">交易</div>
+        <a class="nav-item" href="./">
+          <span class="ico">▤</span><span>返回练习台</span>
+        </a>
+
+        <div class="nav-group-title">管理</div>
+        <a class="nav-item active" href="sessions.html">
+          <span class="ico">◷</span><span>场次查询</span>
+        </a>
+        <a class="nav-item" href="settings.html">
+          <span class="ico">⚙</span><span>比赛设置</span>
+        </a>
+
+        <div class="side-foot">
+          <div class="muted small">历史数据</div>
+          <div class="small" id="side-count">—</div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="crumbs" id="crumbs">首页 / 管理 / 场次查询</div>
+          <div class="top-right">
+            <span id="phase" class="badge">—</span>
+            <button id="reload" class="btn ghost">刷新</button>
+            <button id="logout" class="btn">退出</button>
+            <div class="user-chip"><span class="dot"></span><span id="user-name">—</span></div>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="page active">
+            <div class="page-head">
+              <h2>场次查询</h2>
+              <div class="page-tools">
+                <input id="search" type="search" placeholder="按场次名称 / ID 搜索" style="width: 240px; text-align: left" />
+                <span class="hint-inline">历史快照保存在本地 SQLite</span>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">历史场次</div>
+              <div id="session-list" class="scroll" style="max-height: 330px"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-title">场次详情</div>
+              <div id="session-detail">
+                <p class="muted">在上方选择一个场次查看完整数据。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="sessions.js"></script>
+  </body>
+</html>

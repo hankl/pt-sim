@@ -25,6 +25,29 @@ export interface RollingMarketConfig {
   blockQuotaMwh?: Partial<Record<ResourceKind, number>>;
 }
 
+export interface RollingMarketSnapshot {
+  sessionId: string;
+  flipCooldownMs: number;
+  seq: number;
+  tradeSeq: number;
+  closed: boolean;
+  resources: RollingResource[];
+  state: Array<{
+    resourceId: string;
+    blockNo: number;
+    qcapU: QtyU;
+    q0U: QtyU;
+    filledForward: number;
+    filledReverse: number;
+    restingForward: number;
+    restingReverse: number;
+  }>;
+  orders: BookOrder[];
+  direction: Array<{ teamId: string; blockNo: number; bucket: Bucket }>;
+  cooldown: Array<{ teamId: string; blockNo: number; untilMs: number }>;
+  trades: RollingTrade[];
+}
+
 export interface SubmitOrderCmd {
   resourceId: string;
   blockNo: number;
@@ -115,6 +138,22 @@ export class RollingMarket {
     return this.direction.get(key(teamId, blockNo)) ?? 'FORWARD';
   }
 
+  /** 当前配置的换向冷却时长（秒），0 表示不冷却 */
+  get flipCooldownSec(): number {
+    return this.flipCooldownMs / 1000;
+  }
+
+  /** 该队在该标的的换向冷却截止时间（epoch ms）；0 表示从未换向 */
+  flipCooldownUntilMs(teamId: string, blockNo: number): number {
+    return this.cooldownUntilMs.get(key(teamId, blockNo)) ?? 0;
+  }
+
+  /** 换向冷却剩余秒数（向上取整），0 表示现在可以换向 */
+  flipCooldownRemainingSec(teamId: string, blockNo: number, nowMs: number): number {
+    const until = this.flipCooldownUntilMs(teamId, blockNo);
+    return Math.max(0, Math.ceil((until - nowMs) / 1000));
+  }
+
   sideOf(resourceId: string, blockNo: number): Side {
     const r = this.mustResource(resourceId);
     return sideOfDirection(this.directionOf(r.teamId, blockNo), r.kind);
@@ -171,6 +210,68 @@ export class RollingMarket {
   netPositionMwh(resourceId: string, blockNo: number): number {
     const s = this.mustState(resourceId, blockNo);
     return s.q0U / MWH + s.filledForward - s.filledReverse;
+  }
+
+  // ───────────────────────────── 持久化 ─────────────────────────────
+
+  /**
+   * 导出可 JSON 序列化的完整盘口快照（挂单、额度账本、方向、冷却、成交）。
+   * 用于服务重启后恢复正在进行的滚动撮合场次。
+   */
+  toSnapshot(): RollingMarketSnapshot {
+    const states = [...this.state.entries()].map(([k, st]) => {
+      const [resourceId, blockNo] = k.split('#');
+      return { resourceId: resourceId!, blockNo: Number(blockNo), ...st };
+    });
+    return {
+      sessionId: this.sessionId,
+      flipCooldownMs: this.flipCooldownMs,
+      seq: this.seq,
+      tradeSeq: this.tradeSeq,
+      closed: this.closed,
+      resources: [...this.resources.values()],
+      state: states,
+      orders: [...this.orders.values()],
+      direction: [...this.direction.entries()].map(([k, bucket]) => {
+        const [teamId, blockNo] = k.split('#');
+        return { teamId: teamId!, blockNo: Number(blockNo), bucket };
+      }),
+      cooldown: [...this.cooldownUntilMs.entries()].map(([k, untilMs]) => {
+        const [teamId, blockNo] = k.split('#');
+        return { teamId: teamId!, blockNo: Number(blockNo), untilMs };
+      }),
+      trades: [...this.tradeLog],
+    };
+  }
+
+  /** 从快照恢复盘口（不再重新撮合，直接还原账本与在簿订单） */
+  static fromSnapshot(snap: RollingMarketSnapshot): RollingMarket {
+    const m = new RollingMarket({
+      sessionId: snap.sessionId,
+      resources: snap.resources,
+      publishedPosition: () => 0,
+      flipCooldownSec: snap.flipCooldownMs / 1000,
+    });
+    m.state.clear();
+    for (const { resourceId, blockNo, ...st } of snap.state) {
+      m.state.set(key(resourceId, blockNo), { ...st });
+    }
+    m.orders.clear();
+    // 按受理序号恢复，保证同价位 FIFO 与时间优先
+    for (const o of [...snap.orders].sort((a, b) => a.seq - b.seq)) {
+      m.orders.set(o.id, o);
+      if (o.status === 'OPEN' || o.status === 'PARTIAL') m.mustBook(o.blockNo).insert(o);
+    }
+    m.direction.clear();
+    for (const d of snap.direction) m.direction.set(key(d.teamId, d.blockNo), d.bucket);
+    m.cooldownUntilMs.clear();
+    for (const c of snap.cooldown) m.cooldownUntilMs.set(key(c.teamId, c.blockNo), c.untilMs);
+    m.tradeLog.length = 0;
+    m.tradeLog.push(...snap.trades);
+    m.seq = snap.seq;
+    m.tradeSeq = snap.tradeSeq;
+    m.closed = snap.closed;
+    return m;
   }
 
   /** 已成交明细（某资源、某标的方向净额） */
@@ -273,9 +374,8 @@ export class RollingMarket {
   flipDirection(teamId: string, blockNo: number, nowMs: number): RollingEvent[] {
     this.assertOpen(blockNo);
     const k = key(teamId, blockNo);
-    const until = this.cooldownUntilMs.get(k) ?? 0;
-    if (nowMs < until) {
-      const remain = Math.ceil((until - nowMs) / 1000);
+    const remain = this.flipCooldownRemainingSec(teamId, blockNo, nowMs);
+    if (remain > 0) {
       throw new RuleError([
         { code: 'DIRECTION_LOCKED', message: `换向冷却中，剩余 ${remain} 秒` },
       ]);

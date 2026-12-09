@@ -16,11 +16,17 @@ import { assignTeams, loadGameConfig, saveGameConfig, type GameConfig, type User
 import { Auth } from './auth.js';
 import { ChatStore } from './chatStore.js';
 import { buildChatPrompt, type ChatAgent } from './chatContext.js';
+import { buildSessionSnapshot } from './sessionSnapshot.js';
+import { SessionStore, type StoredSession } from './sessionStore.js';
 import {
   INTERVALS,
   createGame,
   markSubmitted,
+  deserializeGame,
+  myTrades,
   pendingHumans,
+  serializeGame,
+  type SerializedGame,
   perLoadRtMwh,
   roleOptions,
   baseDeclarationsForClearing,
@@ -38,6 +44,8 @@ export interface AppState {
   game: Game;
   /** AI 对话落库；测试默认使用内存库 */
   chatStore: ChatStore;
+  /** 场次历史快照落库；测试默认使用内存库 */
+  sessionStore: SessionStore;
   /** 可在测试中注入；缺省时首轮聊天才懒加载 pi coding agent SDK */
   chat?: ChatAgent;
 }
@@ -76,13 +84,33 @@ function safeAiError(err: unknown): string {
 }
 
 /** 用配置装配一场可注入测试的服务端状态（不监听端口） */
-export function createAppState(cfg: GameConfig, options: { chatStore?: ChatStore } = {}): AppState {
-  return {
+export function createAppState(
+  cfg: GameConfig,
+  options: { chatStore?: ChatStore; sessionStore?: SessionStore } = {},
+): AppState {
+  const state: AppState = {
     cfg,
     auth: new Auth(cfg.users.map((u) => ({ name: u.name, password: u.password ?? cfg.defaultPassword }))),
     chatStore: options.chatStore ?? new ChatStore({ path: ':memory:' }),
+    sessionStore: options.sessionStore ?? new SessionStore({ path: ':memory:' }),
     game: createGame(cfg),
   };
+
+  // 服务重启 → 自动接回上一场（同一份配置 + 同一 token 密钥下），
+  // 避免刷新浏览器/重启进程后账单与成交凭空消失。
+  try {
+    const live = state.sessionStore.loadLive<SerializedGame>();
+    if (live && live.version === 1) {
+      if (JSON.stringify(live.cfg) === JSON.stringify(cfg)) {
+        state.game = deserializeGame(live);
+      } else if (process.env.NODE_ENV !== 'test') {
+        console.warn('[session] 账号/参数配置已变化，忽略上一场实时状态，重开一场');
+      }
+    }
+  } catch (err) {
+    if (process.env.NODE_ENV !== 'test') console.error('[session] 恢复实时场次失败:', err);
+  }
+  return state;
 }
 
 function jsonSafe<T>(v: T): unknown {
@@ -143,6 +171,17 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     }
   }
 
+  /** 把当前场次快照写入历史库；失败不影响交易主流程 */
+  function rememberSession(): void {
+    try {
+      state.sessionStore.save(buildSessionSnapshot(state.game));
+      // 完整实时状态：重启后可接着上一场继续（含盘口、挂单、冷却与账单）
+      state.sessionStore.saveLive(serializeGame(state.game));
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') console.error('[session] persist failed:', err);
+    }
+  }
+
   function summarize() {
     if (!state.game.day) return null;
     const rt = state.game.day.rt.intervals;
@@ -172,6 +211,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     state.game = createGame(next);
     state.chatStore.clearAll();
     state.chat?.dispose();
+    rememberSession();
   }
 
   function settingsView() {
@@ -181,6 +221,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       genTeams: state.cfg.genTeams,
       retTeams: state.cfg.retTeams,
       defaultPassword: state.cfg.defaultPassword,
+      sessionName: state.game.name,
       realUsers: assigned.length,
       agents: Math.max(0, state.cfg.totalTeams - assigned.length),
       phase: state.game.phase,
@@ -202,6 +243,9 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     }
     reply.status(500).send({ error: 'INTERNAL', message: (err as Error).message });
   });
+
+  // 服务启动时先落一份当前场次，确保查询页能看到正在进行的场次
+  rememberSession();
 
   // ───────────────────────── 认证 ─────────────────────────
   app.post<{ Body: { username: string; password: string } }>('/api/login', async (req, reply) => {
@@ -228,6 +272,8 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
   app.get('/api/session', async (req) => {
     const h = requireHuman(req);
     return jsonSafe({
+      name: state.game.name,
+      createdAt: new Date(state.game.createdAt).toISOString(),
       phase: state.game.phase,
       myTeamId: h.teamId,
       role: h.role,
@@ -252,6 +298,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     // 角色变了，之前的策略对话可能引用旧角色；清空该账号的历史对话
     forget(h.name);
     if (state.chat) await state.chat.reset(h.name);
+    rememberSession();
     return jsonSafe({
       ok: true,
       role: result.human.role,
@@ -265,7 +312,46 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     state.game = createGame(state.cfg);
     state.chatStore.clearAll();
     state.chat?.dispose();
-    return { ok: true, gameId: state.game.id };
+    rememberSession();
+    return { ok: true, gameId: state.game.id, name: state.game.name };
+  });
+
+  // ───────────────────────── 场次历史 ─────────────────────────
+  function sessionListItem(s: StoredSession) {
+    const snap = s.snapshot;
+    return {
+      id: s.id,
+      name: s.name,
+      createdAt: new Date(s.createdAt).toISOString(),
+      updatedAt: new Date(s.updatedAt).toISOString(),
+      phase: s.phase,
+      current: s.id === state.game.id,
+      teams: snap.teams,
+      humans: snap.humans.length,
+      base: snap.base ? { volume: snap.base.volume, priceC: snap.base.priceC } : null,
+      spot: snap.spot
+        ? {
+            daUniformC: snap.spot.daUniformC,
+            rtUniformC: snap.spot.rtUniformC,
+            congestedIntervals: snap.spot.congestedIntervals,
+            balanced: snap.spot.balanced,
+          }
+        : null,
+    };
+  }
+
+  app.get<{ Querystring: { limit?: string } }>('/api/sessions', async (req) => {
+    requireHuman(req);
+    const raw = Number(req.query.limit ?? 100);
+    const limit = Number.isFinite(raw) ? Math.min(500, Math.max(1, Math.trunc(raw))) : 100;
+    return jsonSafe({ sessions: state.sessionStore.list(limit).map(sessionListItem) });
+  });
+
+  app.get<{ Params: { id: string } }>('/api/sessions/:id', async (req, reply) => {
+    requireHuman(req);
+    const found = state.sessionStore.get(req.params.id);
+    if (!found) return reply.status(404).send({ error: 'NOT_FOUND', message: '场次不存在' });
+    return jsonSafe({ current: found.id === state.game.id, session: found.snapshot });
   });
 
   // ───────────────────────── 设置（真实用户 / 机器人） ─────────────────────────
@@ -475,6 +561,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       if (violations.length > 0) return { ok: false, violations };
       state.game.declarations.set(resourceId, decl);
       markSubmitted(state.game, 'BASE', resourceId);
+      rememberSession();
       return { ok: true };
     },
   );
@@ -510,6 +597,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       return { ok: false, pending, message: `等待 ${pending.join('、')} 完成申报（可强制出清）` };
     }
     const r = runBase(state.game);
+    rememberSession();
     return jsonSafe({
       ok: true,
       volume: r.volume,
@@ -529,6 +617,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       throw new RuleError([{ code: 'PHASE_INVALID', message: '本场已结束，滚动撮合不可重复出清' }]);
     }
     const r = runRolling(state.game);
+    rememberSession();
     const mine = r.trades.filter(
       (t) => myResourcesOf(h).includes(t.buyResourceId) || myResourcesOf(h).includes(t.sellResourceId),
     );
@@ -557,6 +646,11 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       trades: state.game.market.trades(block).slice(-12),
       mine: state.game.market.restingOrders({ teamId: h.teamId, blockNo: block }),
       direction: state.game.market.directionOf(h.teamId, block),
+      // 换向冷却：按队、按标的独立计时（指南：180 秒）
+      flipCooldown: {
+        remainSec: state.game.market.flipCooldownRemainingSec(h.teamId, block, Date.now()),
+        totalSec: state.game.market.flipCooldownSec,
+      },
       quotas: myResourcesOf(h).map((id) => ({ resourceId: id, ...state.game.market.quota(id, block) })),
     });
   });
@@ -569,6 +663,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       const { resourceId, blockNo, priceX10, qty } = req.body;
       if (!myResourcesOf(h).includes(resourceId)) throw new RuleError([{ code: 'UNKNOWN_RESOURCE', message: '不是你的资源' }]);
       const r = state.game.market.submit({ resourceId, blockNo, priceX10, qty, nowMs: Date.now() });
+      rememberSession();
       return jsonSafe({ order: r.order, trades: r.trades });
     },
   );
@@ -580,13 +675,17 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     if (!order || !myResourcesOf(h).includes(order.resourceId)) {
       throw new RuleError([{ code: 'UNKNOWN_RESOURCE', message: '不是你的挂单' }]);
     }
-    return jsonSafe({ events: state.game.market.cancel(req.body.orderId, Date.now()) });
+    const events = state.game.market.cancel(req.body.orderId, Date.now());
+    rememberSession();
+    return jsonSafe({ events });
   });
 
   app.post<{ Body: { blockNo: number } }>('/api/rolling/flip', async (req) => {
     const h = requireHuman(req);
     assertRollingOpen();
-    return jsonSafe({ events: state.game.market.flipDirection(h.teamId, req.body.blockNo, Date.now()) });
+    const events = state.game.market.flipDirection(h.teamId, req.body.blockNo, Date.now());
+    rememberSession();
+    return jsonSafe({ events });
   });
 
   // ───────────────────────── 日前 ─────────────────────────
@@ -634,6 +733,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       if (violations.length > 0) return { ok: false, violations };
       state.game.genBids.set(resourceId, bid);
       markSubmitted(state.game, 'DA', resourceId);
+      rememberSession();
       return { ok: true };
     },
   );
@@ -652,6 +752,7 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     if (violations.length > 0) return { ok: false, violations };
     state.game.loadPoints.set(resourceId, points.map((v) => Math.round(v * 10) / 10));
     markSubmitted(state.game, 'DA', resourceId);
+    rememberSession();
     return { ok: true };
   });
 
@@ -664,7 +765,13 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
       return { ok: false, pending, message: `等待 ${pending.join('、')} 完成日前申报（可强制出清）` };
     }
     runDay(state.game);
+    rememberSession();
     return jsonSafe({ ok: true, summary: summarize() });
+  });
+
+  app.get('/api/my/trades', async (req) => {
+    const h = requireHuman(req);
+    return jsonSafe(myTrades(state.game, h));
   });
 
   app.get('/api/results', async (req) => {
@@ -741,14 +848,22 @@ export function createDefaultState(): AppState {
   if (cfg.users.length === 0) {
     throw new Error('没有任何人类账号，请检查 config/game.json 或 PT_USERS');
   }
-  const chatDbPath =
-    process.env.PT_CHAT_DB?.trim() || join(dirname(fileURLToPath(import.meta.url)), '..', 'data', 'chat.sqlite');
-  const state = createAppState(cfg, { chatStore: new ChatStore({ path: chatDbPath }) });
+  const dataDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'data');
+  const chatDbPath = process.env.PT_CHAT_DB?.trim() || join(dataDir, 'chat.sqlite');
+  const sessionDbPath = process.env.PT_SESSION_DB?.trim() || join(dataDir, 'sessions.sqlite');
+  const state = createAppState(cfg, {
+    chatStore: new ChatStore({ path: chatDbPath }),
+    sessionStore: new SessionStore({ path: sessionDbPath }),
+  });
   const humanCount = state.game.humans.length;
   console.log(
     `人类账号 ${humanCount} 个：${state.game.humans.map((h) => `${h.name}(${h.teamId})`).join('、')}；` +
       `机器人 ${state.game.teams.length - humanCount} 个；默认口令 ${cfg.defaultPassword}`,
   );
   console.log(`AI 对话库：${chatDbPath}`);
+  console.log(`场次历史库：${sessionDbPath}`);
+  if (state.game.phase !== 'BASE' || state.game.baseResult || state.game.day) {
+    console.log(`已恢复上一场实时状态：${state.game.name}（${state.game.phase}）`);
+  }
   return state;
 }

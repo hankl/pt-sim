@@ -61,7 +61,7 @@ function render() {
   $('#real-users').max = cfg.totalTeams;
   $('#default-password').textContent = cfg.defaultPassword;
   $('#phase').textContent = phaseLabel(cfg.phase);
-  $('#side-phase').textContent = `${phaseLabel(cfg.phase)} · ${state.users.length} 人类 / ${Math.max(0, cfg.totalTeams - state.users.length)} 机器人`;
+  $('#side-phase').textContent = `${cfg.sessionName ?? ''} ${phaseLabel(cfg.phase)} · ${state.users.length} 人类 / ${Math.max(0, cfg.totalTeams - state.users.length)} 机器人`;
   $('#user-name').textContent = `${state.me} · 设置`;
 
   const rows = state.users.map((u, i) => {

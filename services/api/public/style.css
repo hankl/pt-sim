@@ -173,6 +173,7 @@ input.bad { border-color: var(--sell); }
   color: var(--muted); font-size: 12px; border: 1px solid var(--border-soft);
 }
 .badge.on { background: var(--accent-bg); color: var(--accent); border-color: rgba(102, 223, 210, .35); }
+#session-name { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .blocks { display: flex; gap: 6px; flex-wrap: wrap; }
 .blocks button { background: #1b2531; color: var(--muted); border: 1px solid var(--border-soft); padding: 5px 10px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
@@ -187,7 +188,17 @@ input.bad { border-color: var(--sell); }
 .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .scroll { max-height: 300px; overflow: auto; }
 .grid96 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px 16px; }
-.grid96 label { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+.grid96 label {
+  display: grid; grid-template-columns: 40px 62px 78px 38px; align-items: center; gap: 6px;
+  font-size: 12px;
+}
+.grid96 label .tm { color: var(--muted); }
+.grid96 label .frozen { color: var(--dim); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.grid96 label .pct { font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
+.grid96 label .pct.buy { color: var(--buy); }
+.grid96 label .pct.warn { color: var(--warn); }
+.grid96 label .pct.sell { color: var(--sell); }
+.grid96 label .pct.muted { color: var(--dim); }
 .grid96 input { width: 78px; }
 
 @media (max-width: 1100px) {

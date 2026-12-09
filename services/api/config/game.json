@@ -8,6 +8,14 @@
     {
       "name": "pc3",
       "role": "RET"
+    },
+    {
+      "name": "pc1",
+      "role": "GEN"
+    },
+    {
+      "name": "pc2",
+      "role": "GEN"
     }
   ]
 }

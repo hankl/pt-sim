@@ -269,12 +269,65 @@ describe('换向：队级、撤挂单、保留成交、冷却', () => {
     expect(() => m.flipDirection('T_A', 3, t0 + 1000)).not.toThrow();
   });
 
+  it('对外暴露冷却剩余秒数与截止时间，供页面倒计时', () => {
+    const m = busyMarket();
+    const t0 = tick();
+    expect(m.flipCooldownSec).toBe(180);
+    expect(m.flipCooldownRemainingSec('T_A', BLOCK, t0)).toBe(0);
+    expect(m.flipCooldownUntilMs('T_A', BLOCK)).toBe(0);
+
+    m.flipDirection('T_A', BLOCK, t0);
+    expect(m.flipCooldownUntilMs('T_A', BLOCK)).toBe(t0 + 180_000);
+    expect(m.flipCooldownRemainingSec('T_A', BLOCK, t0)).toBe(180);
+    expect(m.flipCooldownRemainingSec('T_A', BLOCK, t0 + 60_000)).toBe(120);
+    expect(m.flipCooldownRemainingSec('T_A', BLOCK, t0 + 179_999)).toBe(1);
+    expect(m.flipCooldownRemainingSec('T_A', BLOCK, t0 + 180_000)).toBe(0);
+    // 其他标的没有冷却
+    expect(m.flipCooldownRemainingSec('T_A', 3, t0)).toBe(0);
+  });
+
   it('冷却为 0 时可连续切换（教学场景）', () => {
     const m = makeMarket({ cooldownSec: 0, published });
     const t0 = tick();
     m.flipDirection('T_A', BLOCK, t0);
     expect(() => m.flipDirection('T_A', BLOCK, t0)).not.toThrow();
     expect(m.directionOf('T_A', BLOCK)).toBe('FORWARD');
+  });
+
+  it('快照往返后盘口、额度、成交、方向与冷却一致，且可继续交易', () => {
+    const m = busyMarket();
+    const t0 = tick();
+    // 再挂两笔：一笔与卖盘成交、一笔留在簿上
+    m.submit({ resourceId: '荷X', blockNo: BLOCK, priceX10: 3_600, qty: 20, nowMs: t0 });
+    m.submit({ resourceId: '煤B', blockNo: BLOCK, priceX10: 3_650, qty: 30, nowMs: t0 + 1 });
+    m.flipDirection('T_A', BLOCK, t0 + 2);
+
+    const snap = m.toSnapshot();
+    const r = RollingMarket.fromSnapshot(snap);
+
+    expect(r.depth(BLOCK)).toEqual(m.depth(BLOCK));
+    expect(r.trades()).toEqual(m.trades());
+    expect(r.restingOrders().map((o) => o.id)).toEqual(m.restingOrders().map((o) => o.id));
+    expect(r.directionOf('T_A', BLOCK)).toBe('REVERSE');
+    expect(r.directionOf('T_B', BLOCK)).toBe('FORWARD');
+    expect(r.flipCooldownRemainingSec('T_A', BLOCK, t0 + 2)).toBe(180);
+    expect(r.flipCooldownRemainingSec('T_A', BLOCK, t0 + 60_002)).toBe(120);
+    for (const [resourceId, blockNo] of [
+      ['煤A', BLOCK],
+      ['燃A', BLOCK],
+      ['煤B', BLOCK],
+      ['荷X', BLOCK],
+      ['煤A', 0],
+    ] as const) {
+      expect(r.quota(resourceId, blockNo)).toEqual(m.quota(resourceId, blockNo));
+    }
+
+    // 恢复后继续下单仍能正常撮合
+    const before = r.trades().length;
+    const res = r.submit({ resourceId: '荷Y', blockNo: BLOCK, priceX10: 3_700, qty: 5, nowMs: t0 + 10 });
+    expect(res.trades.length).toBeGreaterThan(0);
+    expect(r.trades().length).toBeGreaterThan(before);
+    expect(r.isCrossed(BLOCK)).toBe(false);
   });
 
   it('过期状态下单会被拦住（expectedSide）', () => {

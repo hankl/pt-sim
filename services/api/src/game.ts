@@ -19,18 +19,21 @@ import {
   rollingContractCurve,
   settleDay,
   systemLoadMwh,
+  ROLLING,
   RollingMarket,
   type ClearingResult,
   type ContractLot,
   type Declaration,
   type GenBid,
   type ResourceSettlementInput,
+  type RollingMarketSnapshot,
   type RollingResource,
   type RollingTrade,
   type SettlementResult,
   type SpotClearingResult,
   type SpotUnit,
 } from '@pt/engine';
+import { botRollingQty } from './botStrategy.js';
 import { assignTeams, type GameConfig, type UserConfig } from './config.js';
 
 export const INTERVALS = 96;
@@ -73,6 +76,10 @@ export interface SwitchRoleFailure {
 
 export interface Game {
   id: string;
+  /** 场次名称：新开场次默认使用「场次yyyyMMdd-hh-mm-ss」 */
+  name: string;
+  /** 场次创建时间（毫秒时间戳） */
+  createdAt: number;
   cfg: GameConfig;
   teams: Team[];
   teamById: Map<string, Team>;
@@ -109,6 +116,13 @@ function mulberry32(seed: number) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** 默认场次名称：场次 + 本地时间 yyyyMMdd-hh-mm-ss */
+export function defaultSessionName(ts = Date.now()): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `场次${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 
 const clampPrice10 = (yuan: number) =>
@@ -185,9 +199,11 @@ function emptyMarket(): RollingMarket {
     sessionId: 'PRACTICE',
     resources: rollingResources(),
     publishedPosition: () => 0,
-    flipCooldownSec: 3,
+    flipCooldownSec: ROLLING.flipCooldownSec,
   });
 }
+
+let gameSeq = 0;
 
 export function createGame(cfg: GameConfig, seed = 20261206): Game {
   const rand = mulberry32(seed);
@@ -247,8 +263,12 @@ export function createGame(cfg: GameConfig, seed = 20261206): Game {
     }
   }
 
+  const createdAt = Date.now();
+  gameSeq += 1;
   return {
-    id: `G-${Date.now()}`,
+    id: `G-${createdAt}-${gameSeq}`,
+    name: defaultSessionName(createdAt),
+    createdAt,
     cfg,
     teams,
     teamById: new Map(teams.map((t) => [t.teamId, t] as const)),
@@ -418,7 +438,7 @@ export function startRolling(game: Game, seed = 7): void {
       const day = fillOf.get(resourceId) ?? 0;
       return mwh(Math.round((day * 16) / INTERVALS));
     },
-    flipCooldownSec: 3,
+    flipCooldownSec: ROLLING.flipCooldownSec,
   });
 
   const now = Date.now();
@@ -435,13 +455,19 @@ export function startRolling(game: Game, seed = 7): void {
           /* 冷却中 */
         }
       }
+      // 按当前方向对应的可用额度拆量，单笔约 900~1000 MWh
+      const bucket = market.directionOf(team, block) === 'FORWARD' ? 'FORWARD' : 'REVERSE';
       for (const unitId of [coalId(i), gasId(i)]) {
+        const quota = market.quota(unitId, block);
+        const maxAvail = bucket === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
+        const qty = botRollingQty(maxAvail, quota.qcapU / MWH, rand);
+        if (qty <= 0) continue;
         try {
           market.submit({
             resourceId: unitId,
             blockNo: block,
             priceX10: clampPrice10(spot * (flips ? 0.95 : 1 + (rand() - 0.5) * 0.04)),
-            qty: 10 + Math.floor(rand() * 16),
+            qty,
             nowMs: now + block * 1000 + i,
           });
         } catch {
@@ -453,12 +479,15 @@ export function startRolling(game: Game, seed = 7): void {
       const team = `RET${i}`;
       if (game.humanByTeam.has(team)) continue;
       const spot = 385 + rand() * 50;
+      const quota = market.quota(loadId(i), block);
+      const qty = botRollingQty(quota.maxForwardOrderMwh, quota.qcapU / MWH, rand);
+      if (qty <= 0) continue;
       try {
         market.submit({
           resourceId: loadId(i),
           blockNo: block,
           priceX10: clampPrice10(spot),
-          qty: 20 + Math.floor(rand() * 25),
+          qty,
           nowMs: now + 500 + block * 1000 + i,
         });
       } catch {
@@ -622,4 +651,174 @@ export function runDay(game: Game): DayResult {
   game.phase = 'DONE';
   game.day = { da, rt, settlement, ranking: { gens, loads } };
   return game.day;
+}
+
+// ───────────────────────── 场次持久化（重启恢复） ─────────────────────────
+
+export interface SerializedGame {
+  version: 1;
+  id: string;
+  name: string;
+  createdAt: number;
+  cfg: GameConfig;
+  humans: Human[];
+  teams: Team[];
+  roleTeams: Array<[string, Partial<Record<Role, string>>]>;
+  declarations: Array<[string, Declaration]>;
+  genBids: Array<[string, GenBid]>;
+  loadPoints: Array<[string, number[]]>;
+  submitted: string[];
+  phase: Phase;
+  baseResult?: ClearingResult;
+  day?: DayResult;
+  market: RollingMarketSnapshot;
+}
+
+/** 把整场状态转成可落库的 JSON 结构（Map/Set 展开，盘口走引擎快照） */
+export function serializeGame(game: Game): SerializedGame {
+  return {
+    version: 1,
+    id: game.id,
+    name: game.name,
+    createdAt: game.createdAt,
+    cfg: game.cfg,
+    humans: game.humans,
+    teams: game.teams,
+    roleTeams: [...game.roleTeams.entries()],
+    declarations: [...game.declarations.entries()],
+    genBids: [...game.genBids.entries()],
+    loadPoints: [...game.loadPoints.entries()],
+    submitted: [...game.submitted],
+    phase: game.phase,
+    ...(game.baseResult ? { baseResult: game.baseResult } : {}),
+    ...(game.day ? { day: game.day } : {}),
+    market: game.market.toSnapshot(),
+  };
+}
+
+/** 反向恢复：用于服务重启后接着上一场继续练习 */
+export function deserializeGame(s: SerializedGame): Game {
+  const teamById = new Map(s.teams.map((t) => [t.teamId, t] as const));
+  const humanByTeam = new Map(s.humans.map((h) => [h.teamId, h.name] as const));
+  return {
+    id: s.id,
+    name: s.name,
+    createdAt: s.createdAt,
+    cfg: s.cfg,
+    teams: s.teams,
+    teamById,
+    humans: s.humans,
+    humanByTeam,
+    roleTeams: new Map(s.roleTeams),
+    declarations: new Map(s.declarations),
+    genBids: new Map(s.genBids),
+    loadPoints: new Map(s.loadPoints),
+    submitted: new Set(s.submitted),
+    market: RollingMarket.fromSnapshot(s.market),
+    phase: s.phase,
+    ...(s.baseResult ? { baseResult: s.baseResult } : {}),
+    ...(s.day ? { day: s.day } : {}),
+  };
+}
+
+// ───────────────────────── 我的成交（各阶段出清后） ─────────────────────────
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const priceAvgC = (qtys: number[], prices: number[]) => {
+  const total = qtys.reduce((s, q) => s + q, 0);
+  return total > 0 ? Math.round(qtys.reduce((s, q, i) => s + q * (prices[i] ?? 0), 0) / total) : null;
+};
+const energyYuan = (qtys: number[], prices: number[]) =>
+  round2(qtys.reduce((s, q, i) => s + q * (prices[i] ?? 0), 0) / 100);
+
+/**
+ * 一个账号在「基荷 / 滚动 / 现货」三个阶段各自的成交明细。
+ * 全部从 Game 的持久状态派生：出清后刷新页面、切换角色都还能看到，
+ * 不依赖某一次出清请求的响应体。
+ */
+export function myTrades(game: Game, h: Human) {
+  const mine = new Set(h.resources);
+
+  const base = game.baseResult
+    ? (() => {
+        const fills = game.baseResult.fills
+          .filter((f) => mine.has(f.resourceId))
+          .map((f) => ({
+            resourceId: f.resourceId,
+            qty: f.qty,
+            priceC: f.priceC,
+            amountYuan: round2((f.qty * f.priceC) / 100),
+          }));
+        return {
+          priceC: game.baseResult.priceC,
+          volumeMwh: fills.reduce((s, f) => s + f.qty, 0),
+          amountYuan: round2(fills.reduce((s, f) => s + f.amountYuan, 0)),
+          fills,
+        };
+      })()
+    : null;
+
+  const rollingTrades = game.market
+    .trades()
+    .filter((t) => mine.has(t.buyResourceId) || mine.has(t.sellResourceId))
+    .map((t) => {
+      const isBuy = mine.has(t.buyResourceId);
+      return {
+        blockNo: t.blockNo,
+        side: (isBuy ? 'BUY' : 'SELL') as 'BUY' | 'SELL',
+        resourceId: isBuy ? t.buyResourceId : t.sellResourceId,
+        counterpartyResourceId: isBuy ? t.sellResourceId : t.buyResourceId,
+        qty: t.qty,
+        priceC: t.priceC,
+        amountYuan: round2((t.qty * t.priceC) / 100),
+      };
+    });
+  const rolling = {
+    volumeMwh: rollingTrades.reduce((s, t) => s + t.qty, 0),
+    amountYuan: round2(rollingTrades.reduce((s, t) => s + t.amountYuan, 0)),
+    trades: rollingTrades,
+  };
+
+  const spot = game.day
+    ? (() => {
+        const rows = h.resources.map((resourceId) => {
+          const isLoad = resourceId.startsWith('负荷');
+          const kind = isLoad ? 'LOAD' : resourceId.startsWith('煤机') ? 'COAL' : 'GAS';
+          const node = isLoad ? 3 : kind === 'COAL' ? 2 : 1;
+
+          const daQty = isLoad
+            ? (game.loadPoints.get(resourceId) ?? []).map((v) => v)
+            : game.day!.da.intervals.map((iv) => (iv.outputMw[resourceId] ?? 0) * 0.25);
+          const rtQty = isLoad
+            ? perLoadRtMwh
+            : game.day!.rt.intervals.map((iv) => (iv.outputMw[resourceId] ?? 0) * 0.25);
+
+          const daPrice = isLoad
+            ? game.day!.da.intervals.map((iv) => iv.uniformPriceC)
+            : game.day!.da.intervals.map((iv) => iv.nodePriceC[node] ?? 0);
+          const rtPrice = isLoad
+            ? game.day!.rt.intervals.map((iv) => iv.uniformPriceC)
+            : game.day!.rt.intervals.map((iv) => iv.nodePriceC[node] ?? 0);
+
+          return {
+            resourceId,
+            kind,
+            daMwh: round2(daQty.reduce((s, q) => s + q, 0)),
+            rtMwh: round2(rtQty.reduce((s, q) => s + q, 0)),
+            daAvgPriceC: priceAvgC(daQty, daPrice),
+            rtAvgPriceC: priceAvgC(rtQty, rtPrice),
+            daAmountYuan: energyYuan(daQty, daPrice),
+            rtAmountYuan: energyYuan(rtQty, rtPrice),
+          };
+        });
+        return {
+          rows,
+          daMwh: round2(rows.reduce((s, r) => s + r.daMwh, 0)),
+          rtMwh: round2(rows.reduce((s, r) => s + r.rtMwh, 0)),
+          amountYuan: round2(rows.reduce((s, r) => s + r.daAmountYuan + r.rtAmountYuan, 0)),
+        };
+      })()
+    : null;
+
+  return { phase: game.phase, base, rolling, spot };
 }
