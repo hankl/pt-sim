@@ -86,12 +86,11 @@ services/api/test/
 
 ## 多账号（3 人 + 57 个机器人）
 
-60 个主体里，人类账号占 N 个，其余全部是机器人。默认配置在
-[`services/api/config/game.json`](services/api/config/game.json)：
+60 个主体里，人类账号占 N 个，其余全部是机器人。账号模板见
+[`services/api/config/game.example.json`](services/api/config/game.example.json)：
 
 ```json
 {
-  "defaultPassword": "Jsf@2026",
   "users": [
     { "name": "pc3", "role": "RET" },
     { "name": "pc1", "role": "GEN" },
@@ -100,6 +99,9 @@ services/api/test/
 }
 ```
 
+- **统一口令不写入仓库**：运行时配置在 `services/api/config/game.json`（已 gitignore）。
+  文件不存在时用上面的示例模板启动；没有 `defaultPassword` 时首次启动会生成随机口令、
+  写入该文件并打印到服务端日志（也可直接在「比赛设置」页改）。
 - `role` 可写 `GEN`（发电商）/ `RET`（售电商）；也可显式写 `team`
   （`GEN1..GEN30` / `RET1..RET30`），省略时按角色自动分配空队伍。
 - 人类队伍里的机器人不再介入（不会替你下单、不会占你的资源）。
@@ -110,7 +112,7 @@ services/api/test/
 环境变量可覆盖（适合不改文件的临时场次）：
 
 ```bash
-PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
+PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD='<统一口令>' pnpm api
 ```
 
 登录页：`/login.html`（未登录访问首页会自动跳转）。token 用 HMAC 签名并落盘密钥，
@@ -143,8 +145,8 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 - **真实用户数量**：机器人数量自动等于 `60 − 真实用户数量`；调大/调小会同步增删下方账号行。
 - **账号与角色**：逐个改账号名、选角色（发电商 / 售电商），保存时按角色自动分配队伍
   （发电商取 `GEN1..GEN30`，售电商取 `RET1..RET30`），超出队伍数会拒绝保存。
-- **口令**：留空即用统一口令（默认 `Jsf@2026`）；也可为单个账号自定义，点「恢复默认」清除。
-- 保存会写回 `config/game.json` 并以新配置**重开场次**（当前申报/成交/账单清空）；
+- **口令**：留空即用统一口令（见「比赛设置」页或首次启动的服务端日志）；也可为单个账号自定义，点「恢复默认」清除。
+- 保存会写回 `config/game.json`（已 gitignore，不入库）并以新配置**重开场次**（当前申报/成交/账单清空）；
   当前登录账号不能被删除或改名。设置了 `PT_USERS` 环境变量时，重启后仍以环境变量为准。
 
 ## AI 交易顾问（右侧聊天窗口）

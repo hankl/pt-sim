@@ -75,10 +75,10 @@ function render() {
       el('option', { value: 'RET', ...(u.role === 'RET' ? { selected: '' } : {}) }, '售电商'),
     );
     const pwd = el('input', {
-      type: 'text', value: typeof u.password === 'string' ? u.password : '',
+      type: 'password', autocomplete: 'new-password', value: typeof u.password === 'string' ? u.password : '',
       placeholder: u.password === null
         ? '恢复默认口令'
-        : u.customPassword ? '已自定义（留空保持不变）' : cfg.defaultPassword,
+        : u.customPassword ? '已自定义（留空保持不变）' : '默认口令（留空即用）',
       'data-k': 'password', 'data-i': i,
       style: 'width:150px;text-align:left',
       oninput: (e) => { state.users[i].password = e.target.value; },

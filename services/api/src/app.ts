@@ -858,7 +858,7 @@ export function createDefaultState(): AppState {
   const humanCount = state.game.humans.length;
   console.log(
     `人类账号 ${humanCount} 个：${state.game.humans.map((h) => `${h.name}(${h.teamId})`).join('、')}；` +
-      `机器人 ${state.game.teams.length - humanCount} 个；默认口令 ${cfg.defaultPassword}`,
+      `机器人 ${state.game.teams.length - humanCount} 个；统一口令已配置（见 config/game.json 或 PT_PASSWORD）`,
   );
   console.log(`AI 对话库：${chatDbPath}`);
   console.log(`场次历史库：${sessionDbPath}`);

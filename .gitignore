@@ -31,6 +31,8 @@ yarn-error.log*
 pnpm-debug.log*
 
 # env & secrets
+# 运行时配置（含统一口令 / 账号口令），只保留示例模板进仓库
+services/api/config/game.json
 .env
 .env.*
 !.env.example

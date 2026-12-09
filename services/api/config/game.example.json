@@ -1,0 +1,11 @@
+{
+  "totalTeams": 60,
+  "genTeams": 30,
+  "retTeams": 30,
+  "botAutoReady": true,
+  "users": [
+    { "name": "pc3", "role": "RET" },
+    { "name": "pc1", "role": "GEN" },
+    { "name": "pc2", "role": "GEN" }
+  ]
+}

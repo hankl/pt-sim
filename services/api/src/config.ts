@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,20 +24,39 @@ export interface GameConfig {
   botAutoReady: boolean;
 }
 
+/** 运行时配置（含口令），默认路径 config/game.json；该文件已 gitignore，不进仓库 */
 function configPath(): string {
   return join(__dirname, '..', 'config', 'game.json');
 }
 
-function readConfigFile(): Partial<GameConfig> {
+/** 仓库内的无口令模板，运行时配置不存在时回退到这里 */
+function examplePath(): string {
+  return join(__dirname, '..', 'config', 'game.example.json');
+}
+
+function readJsonFile(path: string): Partial<GameConfig> | null {
   try {
-    const raw = readFileSync(configPath(), 'utf8');
-    return JSON.parse(raw) as Partial<GameConfig>;
+    return JSON.parse(readFileSync(path, 'utf8')) as Partial<GameConfig>;
   } catch {
-    return {};
+    return null;
   }
 }
 
-/** 把账号列表与场次参数写回 config/game.json（设置页保存用） */
+function readConfigFile(): Partial<GameConfig> {
+  return readJsonFile(configPath()) ?? readJsonFile(examplePath()) ?? {};
+}
+
+/** 首次运行时生成一个随机统一口令（12 位），只落在本地运行时配置里 */
+function randomPassword(): string {
+  return randomBytes(9).toString('base64url');
+}
+
+function persistDefaultPassword(password: string): void {
+  const raw = readConfigFile();
+  writeFileSync(configPath(), JSON.stringify({ ...raw, defaultPassword: password }, null, 2) + '\n');
+}
+
+/** 把账号列表与场次参数写回 config/game.json（设置页保存用；文件已 gitignore） */
 export function saveGameConfig(cfg: GameConfig): void {
   const body: Record<string, unknown> = {
     totalTeams: cfg.totalTeams,
@@ -58,7 +78,7 @@ export function saveGameConfig(cfg: GameConfig): void {
  * 配置优先级：环境变量 > config/game.json > 内置默认。
  *
  *   PT_USERS=pc1,pc2,pc3        人类账号（缺省用配置文件）
- *   PT_PASSWORD=Jsf@2026        统一密码
+ *   PT_PASSWORD=<统一口令>      统一密码（缺省时读配置文件，都没有则随机生成）
  *   PT_USER_TEAMS=GEN1,GEN2,RET1  逐一对应用户的队伍（可省略，自动分配）
  *   PT_TOTAL_TEAMS=60
  */
@@ -68,10 +88,16 @@ export function loadGameConfig(): GameConfig {
     totalTeams: Number(process.env.PT_TOTAL_TEAMS ?? file.totalTeams ?? 60),
     genTeams: file.genTeams ?? 30,
     retTeams: file.retTeams ?? 30,
-    defaultPassword: process.env.PT_PASSWORD ?? file.defaultPassword ?? 'Jsf@2026',
+    defaultPassword: process.env.PT_PASSWORD?.trim() || file.defaultPassword || '',
     users: file.users ?? [{ name: 'pc1' }, { name: 'pc2' }, { name: 'pc3' }],
     botAutoReady: file.botAutoReady ?? true,
   };
+
+  if (!cfg.defaultPassword) {
+    cfg.defaultPassword = randomPassword();
+    persistDefaultPassword(cfg.defaultPassword);
+    console.log(`未配置统一口令，已生成随机口令并写入 ${configPath()}：${cfg.defaultPassword}`);
+  }
 
   const envUsers = process.env.PT_USERS?.trim();
   if (envUsers) {
