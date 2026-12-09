@@ -1,13 +1,12 @@
 # pt-sim —— 臻善杯电力交易仿真实战平台
 
 把比赛规则写成确定性计算引擎，用于**赛前反复演练**：报价 → 撮合 → 现货 → 结算 → 排名。
-设计文档见 [`../docs/design.md`](../docs/design.md)。
 
 ## 快速开始
 
 ```bash
 pnpm install
-pnpm test                 # 168 个测试（124 引擎 + 44 接口/角色/AI/机器人拆量/换向冷却/我的成交/冻结参考/场次持久化/场次查询/多人同步/前缀）
+pnpm test                 # 168 个测试（124 引擎 + 44 API）
 pnpm typecheck
 
 # 打开练习台（浏览器）
@@ -28,7 +27,8 @@ pnpm --filter @pt/engine demo:day       # ★ 全链路：集中竞价 → 现�
 | M2 | 四小时滚动撮合盘口（价格/时间优先、在簿价、换向冷却） | ✅ |
 | M3 | 结算引擎（基础电能量 + 四项考核 + 分摊返还） | ✅ |
 | M4 | 现货出清（机组组合 + 网络约束出清 + 节点电价） | ✅ |
-| M5 | API + 单页练习台（四步全链路、多账号登录） | ✅ 最小可用 |
+| M5 | API + 单页练习台（四步全链路、多账号登录、角色切换） | ✅ 最小可用 |
+| M5.5 | 场次历史/实时落盘恢复、我的成交、多人阶段自动同步 | ✅ |
 | M6 | Bot 调优、复盘反事实、策略扫描 | 待做 |
 
 ## 目录
@@ -45,16 +45,29 @@ packages/engine/src/
   rolling/    四小时滚动撮合：限价盘口 + 撮合会话（方向/冷却/额度账本）
   settlement/ 日结算：基础电能量、煤机k机制、三项回收、补偿分摊、账本闭环
   spot/       现货：报价校验、节点供给栈、机组组合、网络约束 1 维降维出清、节点电价
-services/api/   Fastify 服务 + 单页练习台（public/index.html + app.js）
-  chatContext.ts 实时市场快照 + AI 系统提示词（全部账号/申报/盘口/账单）
-  piChat.ts      pi coding agent SDK 对话引擎（无工具、只读快照）
+services/api/   Fastify 服务 + 多页面练习台
+  src/
+    app.ts             HTTP 路由、权限、出清/查询接口
+    game.ts            多账号场次状态、机器人报价、各阶段出清编排、序列化
+    botStrategy.ts     机器人滚动挂单拆量（标的额度一半，取整到 100 MWh）
+    sessionStore.ts    场次历史 + live_game 实时状态（SQLite）
+    sessionSnapshot.ts 历史快照（基荷成交 / 现货账单 / 排名）
+    chatContext.ts     实时市场快照 + AI 系统提示词
+    piChat.ts          pi coding agent SDK 对话引擎（无工具、只读快照）
+  public/
+    index.html + app.js   练习台（四步全链路 + AI 面板 + 阶段轮询）
+    sessions.html + js    场次查询（历史列表 / 详情回放）
+    settings.html + js    比赛设置（真实用户 / 角色 / 口令）
 packages/engine/test/
   auction.test.ts     golden 用例（G3/G5）+ 边界 + 比例分配
   params.test.ts      参数自检、G4 额度例、PTDF 手算、曲线
-  rolling.test.ts     G1/G2 黄金用例 + 时间/价格优先 + 换向 + 额度账本
+  rolling.test.ts     G1/G2 黄金用例 + 时间/价格优先 + 换向 + 冷却 + 快照往返
   settlement.test.ts  表10 原例、k机制、三项回收、启动补偿、账本闭环
   spot.test.ts        报价校验、机组组合、出力守恒、L23 阻塞与节点电价、全链路闭环
   properties.test.ts  fast-check 不变量（守恒、无穿越、确定性、账本对账）
+services/api/test/
+  base-path / role-switch / chat / bot-orders / flip-cooldown / da-info
+  my-trades / persist / sessions / multi-user
 ```
 
 ## 五条最容易错的规则（已被测试锁定）
@@ -80,14 +93,15 @@ packages/engine/test/
 {
   "defaultPassword": "Jsf@2026",
   "users": [
-    { "name": "pc1", "team": "GEN1" },
-    { "name": "pc2", "team": "GEN2" },
-    { "name": "pc3", "team": "RET1" }
+    { "name": "pc3", "role": "RET" },
+    { "name": "pc1", "role": "GEN" },
+    { "name": "pc2", "role": "GEN" }
   ]
 }
 ```
 
-- `team` 可写 `GEN1..GEN30`（发电商）或 `RET1..RET30`（售电商）；省略则自动分配（先 GEN 后 RET）。
+- `role` 可写 `GEN`（发电商）/ `RET`（售电商）；也可显式写 `team`
+  （`GEN1..GEN30` / `RET1..RET30`），省略时按角色自动分配空队伍。
 - 人类队伍里的机器人不再介入（不会替你下单、不会占你的资源）。
 - **申报门槛**：基荷/现货出清要求所有人类都提交过申报，否则返回待办名单；
   界面会提示「等待 pc2 完成申报」。基荷可选择强制出清，但**未提交的人类资源不参与出清**，
@@ -109,6 +123,18 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 轮询一次 `/api/session`，检测到 phase 推进后自动切到下一阶段（基荷 → 滚动 → 日前 → 结算），
 不需要手动刷新；切回浏览器标签页时也会立即补一次。其他账号的申报状态（`pendingBase` /
 `pendingDa`）同样会实时更新。
+
+### 场次查询（`/sessions.html`）
+
+左侧导航「管理 → 场次查询」，读取 SQLite 中的历史场次：
+
+- `GET /api/sessions?limit=200`：按创建时间倒序的场次列表，含当前场次标记、阶段、
+  规模、基荷统一价、日前/实时统一价区间。
+- `GET /api/sessions/:id`：单场完整快照（基荷成交、现货逐点价格、本人账单、排名）。
+- 快照在每次申报 / 出清 / 结算推进时刷新；服务重启后当前场次本身也会从 `live_game` 恢复。
+- 仅登录账号可访问；未登录返回 401，场次不存在返回 404。
+- 如果页面提示 `Route GET:/api/sessions... not found`，说明静态页面已更新但 API 进程还是旧版本，
+  重启 `pnpm api` 即可（重启不会丢当前场次）。
 
 ### 设置页（`/settings.html`）
 
@@ -150,7 +176,7 @@ PT_USERS=pc1,pc2,pc3 PT_USER_TEAMS=GEN1,RET1,RET2 PT_PASSWORD=Jsf@2026 pnpm api
 
 ## 部署路径 /ptsim（nginx 反向代理）
 
-前端三个页面都用 `<base href="/ptsim/">`，API 请求也指向 `/ptsim/api/...`，
+前端所有页面都用 `<base href="/ptsim/">`，API 请求也指向 `/ptsim/api/...`，
 服务端默认把 `/ptsim/*` 重写为 `/*`，因此下面两种 nginx 写法都能用：
 
 ```nginx
@@ -209,9 +235,15 @@ location /ptsim/ {
 集中竞价资源与买卖方向、滚动额度与挂单、日前申报模板、账单与排行榜全部按新角色重新计算，
 已提交过的申报按资源记账，切回原角色仍然有效。「重开一场」才会清空申报、成交与账单。
 
-机器人：其余 29 队按「边际成本 × 1.0~1.1」报日前、围绕预期现货价挂滚动单，
-单笔按标的额度上限的一半拆量并取整到 100 MWh（约 700~1000 MWh，不再是个位数），
-其中 1/5 的发电商在午后标的换向买回，形成双边盘口。
+机器人（默认 57 支，未被人类占用的队伍）：
+
+- **基荷**：煤机按分段边际成本 ×(1.05±5%)、燃机 ×(1.02±4%) 报价；负荷按预期现货价
+  395~465 元/MWh 报递减买盘。
+- **日前**：按分段边际成本 ×1.0~1.1 报价，强制单调不减。
+- **滚动**：围绕预期现货价 385~435 元/MWh 挂单，单笔按标的额度上限的一半拆量并取整到
+  100 MWh（约 700~1000 MWh，不再是 10~25 MWh 的个位数）；额度不足时自动缩量。
+  其中 1/5 的发电商在午后标的换向买回，形成双边盘口。
+- 机器人按固定种子生成，同一场次可复现；人类占用的队伍不会被机器人下单。
 
 ## 演练基准（M1 demo，Bot 按边际成本报价）
 
