@@ -33,7 +33,17 @@ import {
   type SpotClearingResult,
   type SpotUnit,
 } from '@pt/engine';
-import { botRollingPriceX10, botRollingQty } from './botStrategy.js';
+import {
+  BOT_ROLLING_BEAT_MAX_BOTS,
+  BOT_ROLLING_BEAT_MAX_MS,
+  BOT_ROLLING_BEAT_MIN_BOTS,
+  BOT_ROLLING_BEAT_MIN_MS,
+  BOT_ROLLING_OPEN_BUFFER_MAX_MS,
+  BOT_ROLLING_OPEN_BUFFER_MIN_MS,
+  botRollingPriceX10,
+  botRollingQty,
+  shuffleInPlace,
+} from './botStrategy.js';
 import { assignTeams, botRollingPriceRange, type GameConfig, type UserConfig } from './config.js';
 
 export const INTERVALS = 96;
@@ -93,9 +103,31 @@ export interface Game {
   /** 人类显式提交过的资源（机器人自动视为已提交） */
   submitted: Set<string>;
   market: RollingMarket;
+  /** 滚动阶段机器人分批进场队列；没有待执行动作时不设置 */
+  botSchedule?: BotRollingSchedule;
   phase: Phase;
   baseResult?: ClearingResult;
   day?: DayResult;
+}
+
+export type BotRollingAction = 'FLIP' | 'QUOTE';
+
+/** 机器人一次撮合心跳里的单个动作（按 atMs 排队执行） */
+export interface BotRollingJob {
+  /** 计划下单/换向时间（epoch ms） */
+  atMs: number;
+  teamId: string;
+  blockNo: number;
+  action: BotRollingAction;
+  /** 预抽随机数：每资源 2 个（拆量抖动、报价），保证重启后行为一致 */
+  rand: number[];
+}
+
+export interface BotRollingSchedule {
+  /** 下一次心跳时间；0 表示已排空 */
+  nextBeatAtMs: number;
+  /** 按 atMs 升序排列的动作队列 */
+  jobs: BotRollingJob[];
 }
 
 export interface DayResult {
@@ -441,61 +473,143 @@ export function startRolling(game: Game, seed = 7): void {
     flipCooldownSec: ROLLING.flipCooldownSec,
   });
 
-  const now = Date.now();
-  const priceRange = botRollingPriceRange(game.cfg);
-  for (let block = 0; block < 6; block++) {
-    for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
-      const team = `GEN${i}`;
-      if (game.humanByTeam.has(team)) continue; // 人类队伍自己下单
-      const flips = i % 5 === 0 && block >= 2;
-      if (flips) {
-        try {
-          market.flipDirection(team, block, now + block * 1000 + i);
-        } catch {
-          /* 冷却中 */
-        }
-      }
-      // 按当前方向对应的可用额度拆量，单笔约 900~1000 MWh
-      const bucket = market.directionOf(team, block) === 'FORWARD' ? 'FORWARD' : 'REVERSE';
-      for (const unitId of [coalId(i), gasId(i)]) {
-        const quota = market.quota(unitId, block);
-        const maxAvail = bucket === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
-        const qty = botRollingQty(maxAvail, quota.qcapU / MWH, rand);
-        if (qty <= 0) continue;
-        try {
-          market.submit({
-            resourceId: unitId,
-            blockNo: block,
-            priceX10: botRollingPriceX10(priceRange.min, priceRange.max, rand),
-            qty,
-            nowMs: now + block * 1000 + i,
-          });
-        } catch {
-          /* 额度不足 */
-        }
-      }
-    }
-    for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
-      const team = `RET${i}`;
-      if (game.humanByTeam.has(team)) continue;
-      const quota = market.quota(loadId(i), block);
-      const qty = botRollingQty(quota.maxForwardOrderMwh, quota.qcapU / MWH, rand);
-      if (qty <= 0) continue;
-      try {
-        market.submit({
-          resourceId: loadId(i),
-          blockNo: block,
-          priceX10: botRollingPriceX10(priceRange.min, priceRange.max, rand),
-          qty,
-          nowMs: now + 500 + block * 1000 + i,
-        });
-      } catch {
-        /* 忽略 */
-      }
-    }
-  }
+  // 不再在 t=0 把全部机器人挂单一次性灌入盘口：
+  // 先留 5~10 秒缓冲期，再按心跳分批唤醒打乱后的机器人。
+  game.botSchedule = planBotRollingSchedule(game, rand, Date.now());
   game.market = market;
   game.phase = 'ROLLING';
+}
+
+const randInt = (rand: () => number, min: number, max: number): number =>
+  min + Math.floor(rand() * (max - min + 1));
+
+interface BotJobIntent {
+  blockNo: number;
+  action: BotRollingAction;
+}
+
+/**
+ * 生成机器人分批进场队列。
+ *
+ * 1. 每队先把 6 个标的打乱，避免 0 号标的永远先手；
+ * 2. 按「轮次」推进，每一轮前重新洗牌机器人列表，确保编号不构成先手偏置；
+ * 3. 每轮切成 2~4 个机器人的小批，每批间隔 2~5 秒；
+ * 4. 第一批延后 5~10 秒，给人类同样的开盘起跑线。
+ */
+function planBotRollingSchedule(game: Game, rand: () => number, nowMs: number): BotRollingSchedule {
+  const bots = game.teams.filter((t) => !game.humanByTeam.has(t.teamId));
+  const plans = new Map<string, BotJobIntent[]>();
+
+  for (const team of bots) {
+    const index = Number(team.teamId.replace(/\D/g, ''));
+    const blocks = shuffleInPlace(Array.from({ length: 6 }, (_, i) => i), rand);
+    const jobs: BotJobIntent[] = [];
+    for (const blockNo of blocks) {
+      // 部分发电队在中后段换向，和人类一样需要先撤单再反向报价
+      if (team.role === 'GEN' && index % 5 === 0 && blockNo >= 2) {
+        jobs.push({ blockNo, action: 'FLIP' });
+      }
+      jobs.push({ blockNo, action: 'QUOTE' });
+    }
+    plans.set(team.teamId, jobs);
+  }
+
+  // 每一轮都把仍有动作的机器人重新洗牌，每人执行一个动作
+  const rounds: Array<Array<{ teamId: string; job: BotJobIntent }>> = [];
+  for (;;) {
+    const active = shuffleInPlace(
+      bots.map((t) => t.teamId).filter((id) => (plans.get(id)?.length ?? 0) > 0),
+      rand,
+    );
+    if (active.length === 0) break;
+    rounds.push(active.map((teamId) => ({ teamId, job: plans.get(teamId)!.shift()! })));
+  }
+
+  const jobs: BotRollingJob[] = [];
+  const turns = rounds.flat();
+  let atMs = nowMs + randInt(rand, BOT_ROLLING_OPEN_BUFFER_MIN_MS, BOT_ROLLING_OPEN_BUFFER_MAX_MS);
+  for (let i = 0; i < turns.length; ) {
+    const size = randInt(rand, BOT_ROLLING_BEAT_MIN_BOTS, BOT_ROLLING_BEAT_MAX_BOTS);
+    const batch = turns.slice(i, i + size);
+    i += batch.length;
+    for (const { teamId, job } of batch) {
+      jobs.push({
+        atMs,
+        teamId,
+        blockNo: job.blockNo,
+        action: job.action,
+        // 每个资源需要「拆量抖动 + 偏差档位 + 偏差幅度 + 方向」四个随机数
+        rand:
+          job.action === 'QUOTE'
+            ? Array.from({ length: (game.teamById.get(teamId)?.resources.length ?? 1) * 4 }, () => rand())
+            : [],
+      });
+    }
+    atMs += randInt(rand, BOT_ROLLING_BEAT_MIN_MS, BOT_ROLLING_BEAT_MAX_MS);
+  }
+
+  return { nextBeatAtMs: jobs[0]?.atMs ?? 0, jobs };
+}
+
+/** 执行一个已到点的机器人动作；返回是否处理了该动作 */
+function executeBotJob(game: Game, job: BotRollingJob): number {
+  const team = game.teamById.get(job.teamId);
+  if (!team) return 0;
+  // 人类中途切到这支队伍后，机器人不再替人类下单
+  if (game.humanByTeam.has(job.teamId)) return 0;
+  const market = game.market;
+
+  if (job.action === 'FLIP') {
+    try {
+      market.flipDirection(team.teamId, job.blockNo, job.atMs);
+    } catch {
+      /* 还在换向冷却中，跳过 */
+    }
+    return 1;
+  }
+
+  const bucket = market.directionOf(team.teamId, job.blockNo) === 'FORWARD' ? 'FORWARD' : 'REVERSE';
+  const priceRange = botRollingPriceRange(game.cfg);
+  let ri = 0;
+  const rand = () => job.rand[ri++] ?? 0.5;
+
+  for (const resourceId of team.resources) {
+    const quota = market.quota(resourceId, job.blockNo);
+    const maxAvail = bucket === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
+    const qty = botRollingQty(maxAvail, quota.qcapU / MWH, rand);
+    if (qty <= 0) continue;
+    try {
+      market.submit({
+        resourceId,
+        blockNo: job.blockNo,
+        priceX10: botRollingPriceX10(job.blockNo, priceRange.min, priceRange.max, rand),
+        qty,
+        nowMs: job.atMs,
+      });
+    } catch {
+      /* 额度不足或方向已变，忽略这一笔 */
+    }
+  }
+  return 1;
+}
+
+/**
+ * 把机器人队列中所有已到点的动作补执行完（撮合心跳）。
+ * 返回本次执行的动作数，便于调用方决定是否需要落盘。
+ */
+export function advanceRollingBots(game: Game, nowMs = Date.now()): number {
+  if (game.phase !== 'ROLLING') return 0;
+  const schedule = game.botSchedule;
+  if (!schedule || schedule.jobs.length === 0) return 0;
+  if (nowMs < schedule.nextBeatAtMs) return 0;
+
+  let executed = 0;
+  while (schedule.jobs.length > 0 && schedule.jobs[0]!.atMs <= nowMs) {
+    const job = schedule.jobs.shift()!;
+    executed += executeBotJob(game, job);
+  }
+  schedule.nextBeatAtMs = schedule.jobs[0]?.atMs ?? 0;
+  return executed;
 }
 
 export interface RollingCloseResult {
@@ -508,8 +622,11 @@ export interface RollingCloseResult {
  * 保留已成交、关闭盘口并进入日前申报阶段。
  */
 export function runRolling(game: Game): RollingCloseResult {
+  // 收盘前先补执行所有已到点的机器人动作（未到点的不再插入盘口）
+  advanceRollingBots(game);
   const events = game.market.close();
   game.phase = 'DA';
+  delete game.botSchedule;
   return {
     trades: game.market.trades(),
     cancelledOrders: events.filter((e) => e.type === 'ORDER_CANCELLED').length,
@@ -554,7 +671,9 @@ export function buildFleet(): { units: SpotUnit[]; bids: GenBid[] } {
 export function runDay(game: Game): DayResult {
   const base = game.baseResult!;
   // 兜底：若用户未显式点滚动「出清」，现货出清前也先收盘，避免盘口继续可交易
+  advanceRollingBots(game);
   game.market.close();
+  delete game.botSchedule;
   const { units, bids } = buildFleet();
   const effectiveBids = bids.map((b) => game.genBids.get(b.unitId) ?? b);
 
@@ -671,6 +790,7 @@ export interface SerializedGame {
   baseResult?: ClearingResult;
   day?: DayResult;
   market: RollingMarketSnapshot;
+  botSchedule?: BotRollingSchedule;
 }
 
 /** 把整场状态转成可落库的 JSON 结构（Map/Set 展开，盘口走引擎快照） */
@@ -692,6 +812,7 @@ export function serializeGame(game: Game): SerializedGame {
     ...(game.baseResult ? { baseResult: game.baseResult } : {}),
     ...(game.day ? { day: game.day } : {}),
     market: game.market.toSnapshot(),
+    ...(game.botSchedule ? { botSchedule: game.botSchedule } : {}),
   };
 }
 
@@ -717,6 +838,7 @@ export function deserializeGame(s: SerializedGame): Game {
     phase: s.phase,
     ...(s.baseResult ? { baseResult: s.baseResult } : {}),
     ...(s.day ? { day: s.day } : {}),
+    ...(s.botSchedule ? { botSchedule: s.botSchedule } : {}),
   };
 }
 

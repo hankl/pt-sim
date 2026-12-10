@@ -39,7 +39,7 @@ async function api(path, body, method) {
 
 if (!getToken()) location.href = 'login.html';
 
-const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null, myTrades: null, myTradesError: null, flipRemain: 0, flipTimer: null, pollTimer: null, polling: false, booting: false };
+const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null, myTrades: null, myTradesError: null, flipRemain: 0, flipTimer: null, pollTimer: null, bookTimer: null, polling: false, booting: false };
 const AI = {
   open: localStorage.getItem('pt-ai-open') !== '0',
   width: Math.min(640, Math.max(300, Number(localStorage.getItem('pt-ai-width')) || 380)),
@@ -553,6 +553,10 @@ function renderBlocks() {
 }
 
 async function loadBook() {
+  if (state.bookTimer) {
+    clearTimeout(state.bookTimer);
+    state.bookTimer = null;
+  }
   await loadMyTrades();
   if (!state.session || state.session.phase === 'BASE') {
     state.flipRemain = 0;
@@ -574,6 +578,10 @@ async function loadBook() {
   const depth = d.depth;
   const book = $('#book');
   book.innerHTML = '';
+  if (d.botPacing?.pending > 0) {
+    book.append(el('p', { class: 'muted', style: 'padding:0 8px' },
+      `机器人分批进场中：还有 ${d.botPacing.pending} 个动作待执行，下一批约 ${d.botPacing.nextArrivalSec} 秒后到达。`));
+  }
   const maxQ = Math.max(1, ...[...depth.bids, ...depth.asks].map((l) => l.qty));
   const bar = (q, cls) => el('div', { class: cls, style: `height:3px;width:${(q / maxQ) * 100}%;margin-left:auto` });
   book.append(
@@ -688,6 +696,14 @@ async function loadBook() {
   if (runBtn) {
     runBtn.disabled = !canTrade;
     runBtn.onclick = runRollingMarket;
+  }
+
+  // 机器人仍在分批进场时自动刷新盘口，让玩家能看到挂单陆续到达
+  if (canTrade && d.botPacing?.pending > 0 && activeTab() === 'rolling') {
+    state.bookTimer = setTimeout(() => {
+      state.bookTimer = null;
+      if (activeTab() === 'rolling' && state.session?.phase === 'ROLLING') loadBook();
+    }, 2000);
   }
 }
 

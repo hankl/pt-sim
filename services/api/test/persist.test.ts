@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp, createAppState } from '../src/app.js';
 import { SessionStore } from '../src/sessionStore.js';
+import { advanceRollingBots } from '../src/game.js';
 import type { GameConfig } from '../src/config.js';
 
 const PASSWORD = 'test-pass';
@@ -45,6 +46,7 @@ async function playToDone(cfg: GameConfig, store: SessionStore) {
     expect(res.json().ok).toBe(true);
   }
   expect((await app.inject({ method: 'POST', url: '/api/run/base', headers, payload: {} })).json().ok).toBe(true);
+  advanceRollingBots(state.game, Number.MAX_SAFE_INTEGER); // 测试中排空机器人分批进场队列
 
   const book = (await app.inject({ method: 'GET', url: '/api/rolling/book?block=2', headers })).json();
   if (book.depth.bestBidX10 !== null) {

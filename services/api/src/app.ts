@@ -20,6 +20,7 @@ import { buildSessionSnapshot } from './sessionSnapshot.js';
 import { SessionStore, type StoredSession } from './sessionStore.js';
 import {
   INTERVALS,
+  advanceRollingBots,
   createGame,
   markSubmitted,
   deserializeGame,
@@ -175,11 +176,38 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
   function rememberSession(): void {
     try {
       state.sessionStore.save(buildSessionSnapshot(state.game));
-      // 完整实时状态：重启后可接着上一场继续（含盘口、挂单、冷却与账单）
-      state.sessionStore.saveLive(serializeGame(state.game));
     } catch (err) {
       if (process.env.NODE_ENV !== 'test') console.error('[session] persist failed:', err);
     }
+    rememberLive();
+  }
+
+  /** 只刷新实时状态，不写历史快照；机器人分批进场时使用 */
+  function rememberLive(): void {
+    try {
+      // 完整实时状态：重启后可接着上一场继续（含盘口、挂单、冷却、账单与机器人队列）
+      state.sessionStore.saveLive(serializeGame(state.game));
+    } catch (err) {
+      if (process.env.NODE_ENV !== 'test') console.error('[session] persist live failed:', err);
+    }
+  }
+
+  /**
+   * 每个请求到达时先补执行已到点的机器人动作，保证页面看到的盘口与真实时间一致。
+   * 无请求时的持续推进由下面的定时器负责。
+   */
+  app.addHook('preHandler', async () => {
+    if (state.game.phase !== 'ROLLING') return;
+    if (advanceRollingBots(state.game, Date.now()) > 0) rememberLive();
+  });
+
+  if (process.env.NODE_ENV !== 'test') {
+    const botTimer = setInterval(() => {
+      if (state.game.phase !== 'ROLLING') return;
+      if (advanceRollingBots(state.game, Date.now()) > 0) rememberLive();
+    }, 1_000);
+    botTimer.unref();
+    app.addHook('onClose', async () => clearInterval(botTimer));
   }
 
   function summarize() {
@@ -664,11 +692,18 @@ export function buildApp(state: AppState, options: BuildAppOptions = {}): Fastif
     const h = requireHuman(req);
     const block = Number(req.query.block ?? 2);
     const depth = state.game.market.depth(block, 12);
+    const schedule = state.game.botSchedule;
+    const pendingBots = schedule?.jobs.length ?? 0;
     return jsonSafe({
       depth,
       trades: state.game.market.trades(block).slice(-12),
       mine: state.game.market.restingOrders({ teamId: h.teamId, blockNo: block }),
       direction: state.game.market.directionOf(h.teamId, block),
+      // 机器人按心跳分批进场：前端据此提示“还有多少动作/下一批何时到”
+      botPacing: {
+        pending: pendingBots,
+        nextArrivalSec: pendingBots > 0 ? Math.max(0, Math.ceil((schedule!.nextBeatAtMs - Date.now()) / 1000)) : 0,
+      },
       // 换向冷却：按队、按标的独立计时（指南：180 秒）
       flipCooldown: {
         remainSec: state.game.market.flipCooldownRemainingSec(h.teamId, block, Date.now()),

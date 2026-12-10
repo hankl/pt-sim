@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildApp, createAppState } from '../src/app.js';
+import { advanceRollingBots } from '../src/game.js';
 import type { GameConfig } from '../src/config.js';
 
 const PASSWORD = 'test-pass';
@@ -14,7 +15,8 @@ const makeConfig = (): GameConfig => ({
 });
 
 async function setup() {
-  const app = buildApp(createAppState(makeConfig()));
+  const state = createAppState(makeConfig());
+  const app = buildApp(state);
 
   const login = await app.inject({
     method: 'POST',
@@ -28,7 +30,7 @@ async function setup() {
   const post = async (url: string, payload: unknown) =>
     app.inject({ method: 'POST', url, headers, payload: payload as object }).then((r) => ({ status: r.statusCode, body: r.json() }));
 
-  return { get, post };
+  return { get, post, state };
 }
 
 describe('我的成交 —— 每个阶段出清后都能看到', () => {
@@ -50,6 +52,7 @@ describe('我的成交 —— 每个阶段出清后都能看到', () => {
     }
     const base = await s.post('/api/run/base', {});
     expect(base.body.ok).toBe(true);
+    advanceRollingBots(s.state.game, Number.MAX_SAFE_INTEGER); // 测试中排空机器人分批进场队列
 
     const afterBase = await s.get('/api/my/trades');
     expect(afterBase.phase).toBe('ROLLING');

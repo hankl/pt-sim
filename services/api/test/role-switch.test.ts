@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildApp, createAppState, type AppState } from '../src/app.js';
+import { advanceRollingBots } from '../src/game.js';
 import type { GameConfig } from '../src/config.js';
 
 const PASSWORD = 'test-pass';
@@ -215,6 +216,7 @@ describe('滚动出清与结算视图', () => {
 
     expect((await s.post('/api/run/base', { force: true }, token)).body.ok).toBe(true);
     expect((await s.get('/api/session', token)).phase).toBe('ROLLING');
+    advanceRollingBots(s.state.game, Number.MAX_SAFE_INTEGER); // 测试中排空机器人分批进场队列
 
     const roll = await s.post('/api/run/rolling', {}, token);
     expect(roll.body.ok).toBe(true);
