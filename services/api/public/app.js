@@ -39,7 +39,7 @@ async function api(path, body, method) {
 
 if (!getToken()) location.href = 'login.html';
 
-const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null, myTrades: null, myTradesError: null, flipRemain: 0, flipTimer: null, pollTimer: null, bookTimer: null, polling: false, booting: false };
+const state = { session: null, block: 2, baseMy: [], daInfo: [], results: null, myTrades: null, myTradesError: null, flipRemain: 0, flipTimer: null, pollTimer: null, bookTimer: null, orderFormBlock: null, polling: false, booting: false };
 const AI = {
   open: localStorage.getItem('pt-ai-open') !== '0',
   width: Math.min(640, Math.max(300, Number(localStorage.getItem('pt-ai-width')) || 380)),
@@ -552,11 +552,26 @@ function renderBlocks() {
   );
 }
 
-async function loadBook() {
+/** 读取下单区当前草稿；自动刷新时不重建表单，避免输入被重置 */
+function readOrderDraft() {
+  const resSel = document.getElementById('order-resource');
+  const qtyEl = document.getElementById('order-qty');
+  const priceEl = document.getElementById('order-price');
+  if (!resSel || !qtyEl || !priceEl) return null;
+  return {
+    blockNo: state.orderFormBlock,
+    resourceId: resSel.value,
+    qty: qtyEl.value,
+    price: priceEl.value,
+  };
+}
+
+async function loadBook(opts = {}) {
   if (state.bookTimer) {
     clearTimeout(state.bookTimer);
     state.bookTimer = null;
   }
+  const draft = opts.silent ? null : readOrderDraft();
   await loadMyTrades();
   if (!state.session || state.session.phase === 'BASE') {
     state.flipRemain = 0;
@@ -602,40 +617,51 @@ async function loadBook() {
     if (id.startsWith('负荷')) return fwd === 'FORWARD' ? '买入' : '转卖';
     return fwd === 'FORWARD' ? '卖出' : '买回';
   };
-  $('#order-form').innerHTML = '';
-  const resSel = el('select', {}, ...state.session.myResources.map((id) => el('option', { value: id }, id)));
-  const qty = el('input', { value: 20 });
-  // 默认价格填「对手方最优价」，方便直接点价成交
-  const isBuy = side(state.session.myResources[0], d.direction) === '买入';
-  const refPrice = isBuy ? depth.bestAskX10 : depth.bestBidX10;
-  const pr = el('input', { value: refPrice ? p10(refPrice) : 340 });
-  $('#order-form').append(
-    el('div', { class: 'card' },
-      el('div', {}, `当前方向：`, el('b', {}, `${dir}（${side(state.session.myResources[0], d.direction)}）`)),
-      el('div', { style: 'margin-top:8px;display:flex;gap:8px;align-items:center' },
-        resSel, qty, el('span', { class: 'muted' }, 'MWh'), pr, el('span', { class: 'muted' }, '元/MWh'),
-        el('button', {
-          class: 'btn primary',
-          onclick: async () => {
-            try {
-              const r = await api('/api/rolling/order', {
-                resourceId: resSel.value, blockNo: state.block, qty: Number(qty.value), priceX10: Math.round(Number(pr.value) * 10),
-              });
-              if (r.trades.length) alert(`成交 ${r.trades.map((t) => `${t.qty} MWh @ ${price(t.priceC)}`).join('，')}`);
-              loadBook();
-            } catch (e) {
-              alert((e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
-            }
-          },
-        }, '下单'),
-      ),
-    ),
-  );
+  // 自动刷新只更新盘口/成交，不重建下单表单；手动刷新也保留用户输入
+  if (!opts.silent) {
+    const resources = state.session.myResources;
+    const sameBlock = draft?.blockNo === state.block;
+    const selectedResource = draft && resources.includes(draft.resourceId) ? draft.resourceId : resources[0];
+    const isBuy = side(selectedResource, d.direction) === '买入';
+    const refPrice = isBuy ? depth.bestAskX10 : depth.bestBidX10;
 
-  if (!canTrade) {
-    $('#order-form').querySelectorAll('button, input, select').forEach((n) => {
-      n.disabled = true;
+    $('#order-form').innerHTML = '';
+    const resSel = el('select', { id: 'order-resource' }, ...resources.map((id) => el('option', { value: id }, id)));
+    resSel.value = selectedResource;
+    const qty = el('input', { id: 'order-qty', value: draft ? draft.qty : '20' });
+    const pr = el('input', {
+      id: 'order-price',
+      value: sameBlock && draft ? draft.price : refPrice ? p10(refPrice) : '340',
     });
+    state.orderFormBlock = state.block;
+    $('#order-form').append(
+      el('div', { class: 'card' },
+        el('div', {}, `当前方向：`, el('b', {}, `${dir}（${side(selectedResource, d.direction)}）`)),
+        el('div', { style: 'margin-top:8px;display:flex;gap:8px;align-items:center' },
+          resSel, qty, el('span', { class: 'muted' }, 'MWh'), pr, el('span', { class: 'muted' }, '元/MWh'),
+          el('button', {
+            class: 'btn primary',
+            onclick: async () => {
+              try {
+                const r = await api('/api/rolling/order', {
+                  resourceId: resSel.value, blockNo: state.block, qty: Number(qty.value), priceX10: Math.round(Number(pr.value) * 10),
+                });
+                if (r.trades.length) alert(`成交 ${r.trades.map((t) => `${t.qty} MWh @ ${price(t.priceC)}`).join('，')}`);
+                loadBook();
+              } catch (e) {
+                alert((e.data?.violations ?? [{ message: e.message }]).map((v) => v.message).join('\n'));
+              }
+            },
+          }, '下单'),
+        ),
+      ),
+    );
+
+    if (!canTrade) {
+      $('#order-form').querySelectorAll('button, input, select').forEach((n) => {
+        n.disabled = true;
+      });
+    }
   }
 
   $('#quota').innerHTML = '';
@@ -690,7 +716,7 @@ async function loadBook() {
       loadBook();
     }
   };
-  $('#roll-refresh').onclick = loadBook;
+  $('#roll-refresh').onclick = () => loadBook();
   renderFlipButton();
   const runBtn = $('#roll-run');
   if (runBtn) {
@@ -702,7 +728,7 @@ async function loadBook() {
   if (canTrade && d.botPacing?.pending > 0 && activeTab() === 'rolling') {
     state.bookTimer = setTimeout(() => {
       state.bookTimer = null;
-      if (activeTab() === 'rolling' && state.session?.phase === 'ROLLING') loadBook();
+      if (activeTab() === 'rolling' && state.session?.phase === 'ROLLING') loadBook({ silent: true });
     }, 2000);
   }
 }
