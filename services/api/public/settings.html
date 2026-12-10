@@ -50,7 +50,7 @@
             <div class="page-head">
               <h2>比赛设置</h2>
               <div class="page-tools">
-                <span class="hint-inline">总主体 60 个 = 真实用户 + 机器人</span>
+                <span class="hint-inline">总主体 54 个 = 真实用户 + 机器人</span>
               </div>
             </div>
 
@@ -81,15 +81,15 @@
                 <div class="row">
                   <div class="actions">
                     <label for="bot-price-min" class="muted">报价保护区间</label>
-                    <input id="bot-price-min" type="number" min="100" max="900" step="1" value="100" style="width:100px" />
+                    <input id="bot-price-min" type="number" min="200" max="800" step="1" value="200" style="width:100px" />
                     <span class="muted">~</span>
-                    <input id="bot-price-max" type="number" min="100" max="900" step="1" value="900" style="width:100px" />
+                    <input id="bot-price-max" type="number" min="200" max="800" step="1" value="800" style="width:100px" />
                     <span class="muted">元/MWh</span>
                   </div>
                 </div>
                 <p class="hint" style="margin:10px 0 0">
                   机器人滚动报价锚定 6 个四小时块的分块公允价：70% 落在 ±25、20% 落在 ±50、
-                  10% 落在 ±80 元/MWh 内；这里只设置最终裁剪的绝对上下限（默认 100~900）。
+                  10% 落在 ±80 元/MWh 内；这里只设置最终裁剪的绝对上下限（默认 200~800）。
                   队伍还会自动分配稳健、主动吃单、惜售、高峰燃机、套利等画像。
                   修改后需保存并重开场次才生效。
                 </p>
@@ -124,7 +124,7 @@
 
               <p class="hint" style="margin:12px 0 0">
                 保存后会以新配置重开场次（当前申报、成交与账单清空）；被删除的账号会立即失效。
-                角色决定自动分配的队伍：发电商取 GEN1~GEN30，售电商取 RET1~RET30。
+                角色决定自动分配的队伍：发电商取 GEN1~GEN27，售电商取 RET1~RET27。
               </p>
 
               <div class="actions" style="margin-top:14px">

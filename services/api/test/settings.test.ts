@@ -13,9 +13,9 @@ const CONFIG_PATH = join(mkdtempSync(join(tmpdir(), 'pt-settings-')), 'game.json
 process.env.PT_GAME_CONFIG = CONFIG_PATH;
 
 const makeConfig = (): GameConfig => ({
-  totalTeams: 60,
-  genTeams: 30,
-  retTeams: 30,
+  totalTeams: 54,
+  genTeams: 27,
+  retTeams: 27,
   defaultPassword: PASSWORD,
   botAutoReady: true,
   users: [{ name: 'pc1', role: 'GEN' }],
@@ -35,7 +35,7 @@ async function setup() {
 const users = [{ name: 'pc1', role: 'GEN' }];
 
 describe('比赛设置 —— 机器人滚动报价区间', () => {
-  it('默认返回 100~900 元/MWh', async () => {
+  it('默认返回 200~800 元/MWh', async () => {
     const { app, headers } = await setup();
     const cfg = await app.inject({ method: 'GET', url: '/api/settings', headers }).then((r) => r.json());
     expect(cfg.botRollingPriceMin).toBe(BOT_ROLLING_PRICE_MIN);

@@ -14,14 +14,15 @@ import {
 import type { GameConfig } from '../src/config.js';
 
 const makeConfig = (): GameConfig => ({
-  totalTeams: 60,
-  genTeams: 30,
-  retTeams: 30,
+  totalTeams: 54,
+  genTeams: 27,
+  retTeams: 27,
   defaultPassword: 'test-pass',
   botAutoReady: true,
   users: [],
 });
 
+const SIDE = makeConfig().genTeams;
 const totalQty = (segments: Array<{ qty: number }>) => segments.reduce((s, x) => s + x.qty, 0);
 
 describe('机器人画像与基荷申报差异化', () => {
@@ -53,7 +54,7 @@ describe('机器人画像与基荷申报差异化', () => {
 
   it('燃机基荷不再是象征性 1,500 MWh', () => {
     const state = createAppState(makeConfig());
-    for (let i = 1; i <= 30; i++) {
+    for (let i = 1; i <= SIDE; i++) {
       const gas = state.game.declarations.get(`燃机${i}`)!;
       expect(totalQty(gas.segments)).toBeGreaterThan(1_500);
     }
@@ -65,7 +66,7 @@ describe('机器人画像与基荷申报差异化', () => {
   it('基荷出清后售电机器人至少锁足 80% 底仓', () => {
     const state = createAppState(makeConfig());
     const result = runBase(state.game);
-    for (let i = 1; i <= 30; i++) {
+    for (let i = 1; i <= SIDE; i++) {
       const qty = result.fills.find((f) => f.resourceId === `负荷${i}`)?.qty ?? 0;
       expect(qty / perLoadDayMwh).toBeGreaterThanOrEqual(0.8);
     }
@@ -111,7 +112,7 @@ describe('滚动阶段：主动吃单、换向与净仓红线', () => {
     const schedule = state.game.botSchedule!;
     advanceRollingBots(state.game, Number.MAX_SAFE_INTEGER);
 
-    for (let i = 1; i <= 30; i++) {
+    for (let i = 1; i <= SIDE; i++) {
       const coal = `煤机${i}`;
       const expected = schedule.expectedRtMwh[coal] ?? 0;
       const net = resourceNetMwh(state.game, coal);
@@ -161,7 +162,7 @@ describe('滚动阶段：主动吃单、换向与净仓红线', () => {
     let gasBase = 0;
     let gasNet = 0;
     let gasHigh = 0;
-    for (let i = 1; i <= 30; i++) {
+    for (let i = 1; i <= SIDE; i++) {
       const id = `燃机${i}`;
       gasBase += base.fills.find((f) => f.resourceId === id)?.qty ?? 0;
       const net = resourceNetMwh(state.game, id);

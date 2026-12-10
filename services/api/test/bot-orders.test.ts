@@ -31,9 +31,9 @@ function mulberry32(seed: number): () => number {
 }
 
 const makeConfig = (): GameConfig => ({
-  totalTeams: 60,
-  genTeams: 30,
-  retTeams: 30,
+  totalTeams: 54,
+  genTeams: 27,
+  retTeams: 27,
   defaultPassword: 'test-pass',
   botAutoReady: true,
   users: [],
@@ -161,7 +161,7 @@ describe('机器人滚动挂单报价区间（锚定分块公允价）', () => {
       const anchor = botRollingAnchorYuan(o.blockNo);
       expect(o.priceX10 / 10).toBeGreaterThanOrEqual(anchor - 80);
       expect(o.priceX10 / 10).toBeLessThanOrEqual(anchor + 80);
-      // 100~900 的保护区间仍然有效
+      // 200~800 的保护区间仍然有效
       expect(o.priceX10).toBeGreaterThanOrEqual(BOT_ROLLING_PRICE_MIN * 10);
       expect(o.priceX10).toBeLessThanOrEqual(BOT_ROLLING_PRICE_MAX * 10);
     }

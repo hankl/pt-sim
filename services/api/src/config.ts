@@ -10,7 +10,7 @@ export interface UserConfig {
   name: string;
   /** 不上密码时用 defaultPassword */
   password?: string;
-  /** 指定队伍（GEN1..GEN30 / RET1..RET30）；缺省自动分配 */
+  /** 指定队伍（GEN1..GEN27 / RET1..RET27）；缺省自动分配 */
   team?: string;
   role?: 'GEN' | 'RET';
 }
@@ -117,14 +117,14 @@ export function saveGameConfig(cfg: GameConfig): void {
  *   PT_USERS=pc1,pc2,pc3        人类账号（缺省用配置文件）
  *   PT_PASSWORD=<统一口令>      统一密码（缺省时读配置文件，都没有则随机生成）
  *   PT_USER_TEAMS=GEN1,GEN2,RET1  逐一对应用户的队伍（可省略，自动分配）
- *   PT_TOTAL_TEAMS=60
+ *   PT_TOTAL_TEAMS=54
  */
 export function loadGameConfig(): GameConfig {
   const file = readConfigFile();
   const cfg: GameConfig = {
-    totalTeams: Number(process.env.PT_TOTAL_TEAMS ?? file.totalTeams ?? 60),
-    genTeams: file.genTeams ?? 30,
-    retTeams: file.retTeams ?? 30,
+    totalTeams: Number(process.env.PT_TOTAL_TEAMS ?? file.totalTeams ?? 54),
+    genTeams: file.genTeams ?? 27,
+    retTeams: file.retTeams ?? 27,
     defaultPassword: process.env.PT_PASSWORD?.trim() || file.defaultPassword || '',
     users: file.users ?? [{ name: 'pc1' }, { name: 'pc2' }, { name: 'pc3' }],
     botAutoReady: file.botAutoReady ?? true,

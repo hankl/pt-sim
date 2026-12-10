@@ -1,5 +1,5 @@
 /**
- * 一场仿真：60 个主体共享一个市场，其中 N 个由人类账号控制，其余由机器人控制。
+ * 一场仿真：54 个主体共享一个市场，其中 N 个由人类账号控制，其余由机器人控制。
  *
  * 与单人版的关键差别：状态是**全局**的（一个市场），视图是**按账号过滤**的。
  * 所有出清（基荷/现货/结算）都在同一个 Game 上跑一次，任何账号都能触发，
@@ -10,6 +10,7 @@ import {
   MWH,
   RESOURCES,
   SETTLEMENT,
+  SYSTEM,
   UNIT_TECH,
   baseContractCurve,
   buildCommitment,
@@ -54,7 +55,7 @@ import {
 import { assignTeams, botRollingPriceRange, type GameConfig, type UserConfig } from './config.js';
 
 export const INTERVALS = 96;
-export const TEAMS_PER_SIDE = 30;
+export const TEAMS_PER_SIDE = SYSTEM.teamsPerSide;
 
 export const coalId = (i: number) => `煤机${i}`;
 export const gasId = (i: number) => `燃机${i}`;

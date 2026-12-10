@@ -1,5 +1,6 @@
 /**
- * 竞赛参数 —— 全部来自《12.6 日模拟仿真比赛参数公告》与《参赛指南》表4/5/7/9/11。
+ * 竞赛参数 —— 全部来自《12.11 第四届“臻善杯”电力交易模拟大赛参数公告》
+ * （54 人场：27 发电商 + 27 售电商）与《参赛指南》表4/5/7/9/11。
  * 仿真平台的一切规则判定只读这里，不散落魔法数字。
  */
 
@@ -74,9 +75,9 @@ export const NETWORK = {
   refNode: 1,
   nodes: [1, 2, 3],
   lines: [
-    { id: 'L12', from: 1, to: 2, xPu: 0.00045, limitMw: 12_800 },
-    { id: 'L23', from: 2, to: 3, xPu: 0.0003, limitMw: 13_200 },
-    { id: 'L13', from: 1, to: 3, xPu: 0.00045, limitMw: 9_600 },
+    { id: 'L12', from: 1, to: 2, xPu: 0.00045, limitMw: 11_600 },
+    { id: 'L23', from: 2, to: 3, xPu: 0.0003, limitMw: 11_900 },
+    { id: 'L13', from: 1, to: 3, xPu: 0.00045, limitMw: 8_700 },
   ],
 } as const;
 
@@ -88,13 +89,13 @@ export const INITIAL_STATE: Record<'COAL' | 'GAS', { on: boolean; mw: number; el
 };
 
 export const SYSTEM = {
-  teams: 60,
-  teamsPerSide: 30,
-  totalCapacityMw: 30_000,
-  maxPurchaseMw: 21_600,
-  peakLoadMw: 18_000,
-  valleyLoadMw: 10_008,
-  dayEnergyMwh: 341_619,
+  teams: 54,
+  teamsPerSide: 27,
+  totalCapacityMw: 27_000,
+  maxPurchaseMw: 19_440,
+  peakLoadMw: 16_200,
+  valleyLoadMw: 9_007.2,
+  dayEnergyMwh: 307_457.1,
   singleLoadDayMwh: 11_387.3,
 };
 
@@ -115,8 +116,8 @@ export const BASE_AUCTION = {
 export const ROLLING = {
   minOrderQtyMwh: 2,
   qtyStepMwh: 1,
-  priceMinX10: 1_000,
-  priceMaxX10: 9_000,
+  priceMinX10: 2_000,
+  priceMaxX10: 8_000,
   priceStepX10: 1,
   capacityRatio: 1,
   allowFlip: true,
@@ -133,7 +134,8 @@ export const DAY_AHEAD = {
   loadPoints: 96,
   loadLowerRatio: 0.9,
   loadUpperRatio: 1.1,
-  singlePointMaxMwh: 180,
+  // 公告原文：720 MW 购电容量只用于中长期交易额度，不作为日前申报上限；
+  // 日前申报仅按「冻结实时电量 ×90%~110%」逐点校验，因此这里没有单点上限。
   loadQtyStepMwh: 0.1,
 } as const;
 

@@ -15,9 +15,9 @@ afterEach(() => {
 });
 
 const makeConfig = (users: GameConfig['users'] = [{ name: 'pc1', role: 'GEN' }]): GameConfig => ({
-  totalTeams: 60,
-  genTeams: 30,
-  retTeams: 30,
+  totalTeams: 54,
+  genTeams: 27,
+  retTeams: 27,
   defaultPassword: PASSWORD,
   botAutoReady: true,
   users,

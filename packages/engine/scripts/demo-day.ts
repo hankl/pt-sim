@@ -10,6 +10,7 @@ import {
   DEFAULT_BIDS,
   MWH,
   RESOURCES,
+  SYSTEM,
   UNIT_TECH,
   baseContractCurve,
   buildCommitment,
@@ -30,7 +31,7 @@ import {
 } from '../src/index.js';
 
 const INTERVALS = 96;
-const TEAMS = 30;
+const TEAMS = SYSTEM.teamsPerSide;
 
 // ── 1. 基荷集中竞价（发电商按边际成本报价，售电商按预期现货价报价） ──
 function mulberry32(seed: number) {
@@ -186,7 +187,7 @@ const settlement = settleDay([...coalUnits.map(genInputs), ...gasUnits.map(genIn
 
 // ── 5. 输出 ──
 const line = (s = '') => console.log(s);
-line('=== 全链路演练（60 主体 · 一个交付日）===\n');
+line('=== 全链路演练（54 主体 · 一个交付日）===\n');
 
 line('【1】中长期基荷集中竞价');
 line(`  成交 ${base.volume.toLocaleString()} MWh @ ${fmtPrice(base.priceC!)} 元/MWh`);
@@ -197,7 +198,7 @@ const started = Object.entries(da.startups).filter(([, n]) => n > 0);
 line('【2】现货出清');
 line(`  日前：负荷峰值 ${Math.max(...daLoadMw).toFixed(0)} MW，统一价 ${fmtPrice(Math.min(...da.intervals.map((i) => i.uniformPriceC)))} ~ ${fmtPrice(Math.max(...da.intervals.map((i) => i.uniformPriceC)))} 元/MWh`);
 line(`  实时：负荷峰值 ${Math.max(...rtLoadMw).toFixed(0)} MW，统一价 ${fmtPrice(Math.min(...rt.intervals.map((i) => i.uniformPriceC)))} ~ ${fmtPrice(Math.max(...rt.intervals.map((i) => i.uniformPriceC)))} 元/MWh`);
-line(`  阻塞时段 ${congested} 个（L23 顶到 13,200 MW 限额）；启动机组 ${started.length} 台（${started.map(([id]) => id).join(', ')}）`);
+line(`  阻塞时段 ${congested} 个（L23 顶到 11,900 MW 限额）；启动机组 ${started.length} 台（${started.map(([id]) => id).join(', ')}）`);
 const peak = rt.intervals[72]!;
 line(`  峰值节点电价：节点1 ${fmtPrice(peak.nodePriceC[1]!)} / 节点2 ${fmtPrice(peak.nodePriceC[2]!)} / 节点3 ${fmtPrice(peak.nodePriceC[3]!)}\n`);
 

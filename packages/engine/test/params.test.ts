@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PTDF,
   LOAD_PROFILE_MWH,
+  NETWORK,
   SYSTEM,
   UNIT_TECH,
   averageCostYuanPerMwh,
@@ -20,22 +21,24 @@ import {
 } from '../src/index.js';
 
 describe('参数表自检（防止抄错数）', () => {
-  it('单负荷日电量 11,387.3 MWh，系统 341,619 MWh', () => {
+  it('单负荷日电量 11,387.3 MWh，系统 307,457.1 MWh', () => {
     const sum = LOAD_PROFILE_MWH.reduce((a, b) => a + b, 0);
     expect(sum).toBeCloseTo(SYSTEM.singleLoadDayMwh, 6);
-    expect(sum * 30).toBeCloseTo(SYSTEM.dayEnergyMwh, 6);
+    expect(sum * SYSTEM.teamsPerSide).toBeCloseTo(SYSTEM.dayEnergyMwh, 6);
   });
 
-  it('系统峰值 18,000 MW、谷值 10,008 MW 与公告一致', () => {
+  it('系统峰值 16,200 MW、谷值 9,007.2 MW 与公告一致', () => {
     const sys = systemLoadMwh();
     // MWh/15min → MW = ×4
     expect(Math.max(...sys) * 4).toBe(SYSTEM.peakLoadMw);
     expect(Math.min(...sys) * 4).toBe(SYSTEM.valleyLoadMw);
   });
 
-  it('煤机有效容量 30 台恰好等于高峰负荷 → 高峰必然紧张', () => {
-    expect(30 * UNIT_TECH.COAL.maxMw).toBe(SYSTEM.peakLoadMw);
-    expect(30 * UNIT_TECH.COAL.maxMw + 30 * UNIT_TECH.GAS.maxMw).toBe(SYSTEM.totalCapacityMw);
+  it('煤机有效容量 27 台恰好等于高峰负荷 → 高峰必然紧张', () => {
+    expect(SYSTEM.teamsPerSide * UNIT_TECH.COAL.maxMw).toBe(SYSTEM.peakLoadMw);
+    expect(SYSTEM.teamsPerSide * UNIT_TECH.COAL.maxMw + SYSTEM.teamsPerSide * UNIT_TECH.GAS.maxMw).toBe(
+      SYSTEM.totalCapacityMw,
+    );
   });
 });
 
@@ -125,23 +128,26 @@ describe('PTDF 与直流潮流', () => {
     }
   });
 
-  it('高峰全额煤机出力 18,000 MW 时 L23 越限（=13,500 > 13,200）', () => {
-    const flows = dcFlows(DEFAULT_PTDF, new Map([[2, 18_000], [3, -18_000]]));
-    expect(flows.get('L23')!).toBeCloseTo(13_500, 6);
-    expect(flows.get('L23')!).toBeGreaterThan(13_200);
+  it('高峰全额煤机出力 16,200 MW 时 L23 越限（=12,150 > 11,900）', () => {
+    const d = SYSTEM.peakLoadMw;
+    const flows = dcFlows(DEFAULT_PTDF, new Map([[2, d], [3, -d]]));
+    expect(flows.get('L23')!).toBeCloseTo(12_150, 6);
+    expect(flows.get('L23')!).toBeGreaterThan(NETWORK.lines[1]!.limitMw);
   });
 
-  it('煤机顶到 17,200 MW + 燃机 800 MW 时 L23 正好压线', () => {
-    const flows = dcFlows(DEFAULT_PTDF, new Map([[1, 800], [2, 17_200], [3, -18_000]]));
-    expect(flows.get('L23')!).toBeCloseTo(13_200, 6);
-    expect(flows.get('L13')!).toBeCloseTo(4_800, 6);
+  it('煤机顶到 15,533.33 MW + 燃机 666.67 MW 时 L23 正好压线', () => {
+    const coal = 15_533.3333;
+    const gas = SYSTEM.peakLoadMw - coal;
+    const flows = dcFlows(DEFAULT_PTDF, new Map([[1, gas], [2, coal], [3, -SYSTEM.peakLoadMw]]));
+    expect(flows.get('L23')!).toBeCloseTo(NETWORK.lines[1]!.limitMw, 3);
+    expect(flows.get('L13')!).toBeCloseTo(4_300, 3);
   });
 
-  it('低谷 10,008 MW 全由煤机承担 → 无阻塞', () => {
-    const flows = dcFlows(DEFAULT_PTDF, new Map([[2, 10_008], [3, -10_008]]));
-    expect(Math.abs(flows.get('L12')!)).toBeLessThan(12_800);
-    expect(Math.abs(flows.get('L23')!)).toBeLessThan(13_200);
-    expect(Math.abs(flows.get('L13')!)).toBeLessThan(9_600);
+  it('低谷 9,007.2 MW 全由煤机承担 → 无阻塞', () => {
+    const d = SYSTEM.valleyLoadMw;
+    const flows = dcFlows(DEFAULT_PTDF, new Map([[2, d], [3, -d]]));
+    for (const line of NETWORK.lines) expect(Math.abs(flows.get(line.id)!)).toBeLessThan(line.limitMw);
+    expect(Math.abs(flows.get('L23')!)).toBeCloseTo(6_755.4, 6);
   });
 });
 

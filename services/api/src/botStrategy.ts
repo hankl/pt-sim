@@ -23,21 +23,21 @@ const BOT_ROLLING_JITTER = 0.1;
  * 真实报价以分块公允价为锚、最大偏差 80 元，这里的上下限只做最后裁剪，
  * 防止参数异常时报出引擎不允许的价格。
  */
-export const BOT_ROLLING_PRICE_MIN = 100;
-export const BOT_ROLLING_PRICE_MAX = 900;
+export const BOT_ROLLING_PRICE_MIN = 200;
+export const BOT_ROLLING_PRICE_MAX = 800;
 
 /**
  * 6 个四小时标的的公允价锚（元/MWh），谷段低、峰段高。
  *
- * 由系统负荷曲线（`LOAD_PROFILE_MWH`）和 60 台煤/燃机组默认报价做日前现货出清得到
- * 的分块均价：
- *   00-04 320.0 · 04-08 326.3 · 08-12 346.3
- *   12-16 350.0 · 16-20 350.9 · 20-24 335.0
+ * 由系统负荷曲线（`LOAD_PROFILE_MWH`，×27）和 27+27 台煤/燃机组默认报价做日前
+ * 现货出清得到的分块均价：
+ *   00-04 320.0 · 04-08 327.0 · 08-12 346.5
+ *   12-16 350.0 · 16-20 350.7 · 20-24 336.6
  *
- * 机器人围绕该锚点做有限偏差报价，不再在 100~900 内均匀乱报，
+ * 机器人围绕该锚点做有限偏差报价，不再在 200~800 内均匀乱报，
  * 从根源上消除「150 元卖单 / 680 元买单」这类偏离公允价 150~300 元的废单。
  */
-export const BOT_ROLLING_BLOCK_ANCHOR_YUAN: readonly number[] = [320, 326.3, 346.3, 350, 350.9, 335];
+export const BOT_ROLLING_BLOCK_ANCHOR_YUAN: readonly number[] = [320, 327, 346.5, 350, 350.7, 336.6];
 
 /**
  * 报价偏差分层：

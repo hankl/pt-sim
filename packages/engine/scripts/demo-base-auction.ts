@@ -1,8 +1,8 @@
 /**
- * M1 冒烟演练：60 个主体（30 发电商 + 30 售电商）跑一场中长期基荷集中竞价。
+ * M1 冒烟演练：54 个主体（27 发电商 + 27 售电商）跑一场中长期基荷集中竞价。
  *
  * 目的有两个：
- *  1) 在真实规模（60 资源 × 5 段）下验证撮合、额度、曲线、金额全链路；
+ *  1) 在真实规模（54 资源 × 5 段）下验证撮合、额度、曲线、金额全链路；
  *  2) 用「按边际成本报价」的 Bot 市场给出一份基准出清价，
  *     让你在真实比赛前对「合理的基荷价是多少」有量级感。
  *
@@ -11,6 +11,7 @@
 import {
   BASE_AUCTION,
   RESOURCES,
+  SYSTEM,
   baseContractCurve,
   clearBaseAuction,
   fmtPrice,
@@ -108,9 +109,9 @@ function loadBot(id: string): Participant {
 }
 
 const participants: Participant[] = [
-  ...Array.from({ length: 30 }, (_, i) => coalBot(`煤机-${String(i + 1).padStart(2, '0')}`)),
-  ...Array.from({ length: 30 }, (_, i) => gasBot(`燃机-${String(i + 1).padStart(2, '0')}`)),
-  ...Array.from({ length: 30 }, (_, i) => loadBot(`负荷-${String(i + 1).padStart(2, '0')}`)),
+  ...Array.from({ length: SYSTEM.teamsPerSide }, (_, i) => coalBot(`煤机-${String(i + 1).padStart(2, '0')}`)),
+  ...Array.from({ length: SYSTEM.teamsPerSide }, (_, i) => gasBot(`燃机-${String(i + 1).padStart(2, '0')}`)),
+  ...Array.from({ length: SYSTEM.teamsPerSide }, (_, i) => loadBot(`负荷-${String(i + 1).padStart(2, '0')}`)),
 ];
 
 const quota: Record<string, number> = {};
@@ -124,7 +125,7 @@ const sumQty = (xs: Fill[]) => xs.reduce((s, f) => s + f.qty, 0);
 
 console.log('=== 中长期基荷集中竞价 · M1 演练 ===\n');
 const sellerCount = participants.filter((p) => p.declaration.side === 'SELL').length;
-console.log(`申报：煤机 30 / 燃机 30 / 负荷 30 → 卖方 ${sellerCount} 个资源、买方 ${participants.length - sellerCount} 个资源`);
+console.log(`申报：煤机 ${SYSTEM.teamsPerSide} / 燃机 ${SYSTEM.teamsPerSide} / 负荷 ${SYSTEM.teamsPerSide} → 卖方 ${sellerCount} 个资源、买方 ${participants.length - sellerCount} 个资源`);
 console.log(`成交总量：${result.volume.toLocaleString()} MWh`);
 console.log(`统一出清价：${fmtPrice(result.priceC!)} 元/MWh`);
 console.log(`  购方边际价 ${result.buyMarginalX10! / 10} / 售方边际价 ${result.sellMarginalX10! / 10}`);
@@ -138,7 +139,7 @@ for (const k of ['COAL', 'GAS', 'LOAD'] as const) {
   const q = sumQty(fills);
   const amount = fills.reduce((s, f) => s + moneyCents(mwh(f.qty), f.priceC), 0n);
   console.log(
-    `  ${k.padEnd(4)} 成交 ${q.toLocaleString().padStart(7)} MWh  (${fills.length}/30 个资源有成交)  金额 ${fmtYuan(amount)} 元`,
+    `  ${k.padEnd(4)} 成交 ${q.toLocaleString().padStart(7)} MWh  (${fills.length}/${SYSTEM.teamsPerSide} 个资源有成交)  金额 ${fmtYuan(amount)} 元`,
   );
 }
 

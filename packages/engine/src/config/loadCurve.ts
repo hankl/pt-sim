@@ -1,8 +1,10 @@
 /**
  * 单个负荷资源的实时电量曲线（MWh / 15min，96 点）。
- * 来源：参数公告 二（五）。节点 1、2 负荷为 0，节点 3 与系统总负荷 = 本曲线 × 30。
+ * 来源：参数公告 二（五）。节点 1、2 负荷为 0，节点 3 与系统总负荷 = 本曲线 × 27。
  * 合计 11,387.3 MWh（测试断言）。
  */
+import { SYSTEM } from './params.js';
+
 export const LOAD_PROFILE_MWH: readonly number[] = [
   // 00
   97.0, 97.0, 96.9, 96.7,
@@ -54,7 +56,7 @@ export const LOAD_PROFILE_MWH: readonly number[] = [
   99.7, 98.2, 97.3, 97.0,
 ];
 
-/** 系统实时负荷（MWh / 15min）= 单负荷 × 30 */
+/** 系统实时负荷（MWh / 15min）= 单负荷 × 27（每侧 27 支队伍） */
 export function systemLoadMwh(): number[] {
-  return LOAD_PROFILE_MWH.map((v) => v * 30);
+  return LOAD_PROFILE_MWH.map((v) => v * SYSTEM.teamsPerSide);
 }

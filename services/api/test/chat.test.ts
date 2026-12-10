@@ -9,9 +9,9 @@ const PASSWORD = 'test-pass';
 
 function makeConfig(): GameConfig {
   return {
-    totalTeams: 60,
-    genTeams: 30,
-    retTeams: 30,
+    totalTeams: 54,
+    genTeams: 27,
+    retTeams: 27,
     defaultPassword: PASSWORD,
     botAutoReady: true,
     users: [
@@ -49,7 +49,7 @@ function fakeAgent(): ChatAgent & { prompts: Array<{ user: string; prompt: strin
 }
 
 describe('AI 交易顾问 —— 市场快照', () => {
-  it('快照包含当前账号、全部人类账号、60 支队伍与全市场申报数据', () => {
+  it('快照包含当前账号、全部人类账号、54 支队伍与全市场申报数据', () => {
     const state = createAppState(makeConfig());
     const me = state.game.humans.find((h) => h.name === 'pc1')!;
     const snap = buildMarketSnapshot(state.game, me);
@@ -60,9 +60,9 @@ describe('AI 交易顾问 —— 市场快照', () => {
     expect(snap.me.resources).toEqual(['煤机1', '燃机1']);
     expect(snap.humans).toHaveLength(2);
     expect(snap.humans[1]).toMatchObject({ name: 'pc2', role: 'RET', teamId: 'RET1' });
-    expect(snap.teams).toHaveLength(60);
+    expect(snap.teams).toHaveLength(54);
     expect(snap.baseAuction.cleared).toBe(false);
-    expect(snap.baseAuction.declarations).toHaveLength(90);
+    expect(snap.baseAuction.declarations).toHaveLength(81);
     expect(snap.baseAuction.declarations[0]?.segments.length).toBeGreaterThan(0);
     expect(snap.rollingMarket.blocks).toHaveLength(6);
     expect(snap.rollingMarket.blocks[2]?.bestBidYuan).toBeNull();
@@ -84,8 +84,8 @@ describe('AI 交易顾问 —— 市场快照', () => {
     expect(snap.baseAuction.priceYuan).toBeGreaterThan(0);
     expect(snap.baseAuction.volumeMwh).toBeGreaterThan(0);
     expect(snap.spot.cleared).toBe(true);
-    expect(snap.spot.rankings.gens).toHaveLength(30);
-    expect(snap.spot.rankings.loads).toHaveLength(30);
+    expect(snap.spot.rankings.gens).toHaveLength(27);
+    expect(snap.spot.rankings.loads).toHaveLength(27);
     expect(snap.me.bills.length).toBeGreaterThan(0);
     expect(snap.me.rank).not.toBeNull();
   });

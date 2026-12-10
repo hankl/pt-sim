@@ -19,9 +19,9 @@ import {
 import type { GameConfig } from '../src/config.js';
 
 const makeConfig = (): GameConfig => ({
-  totalTeams: 60,
-  genTeams: 30,
-  retTeams: 30,
+  totalTeams: 54,
+  genTeams: 27,
+  retTeams: 27,
   defaultPassword: 'test-pass',
   botAutoReady: true,
   users: [{ name: 'pc1', role: 'GEN' }],

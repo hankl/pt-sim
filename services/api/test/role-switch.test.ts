@@ -7,9 +7,9 @@ const PASSWORD = 'test-pass';
 
 function makeConfig(over: Partial<GameConfig> = {}): GameConfig {
   return {
-    totalTeams: 60,
-    genTeams: 30,
-    retTeams: 30,
+    totalTeams: 54,
+    genTeams: 27,
+    retTeams: 27,
     defaultPassword: PASSWORD,
     botAutoReady: true,
     users: [
@@ -140,7 +140,7 @@ describe('角色切换 —— 会话与集中申报视图', () => {
     const s = await setup();
     const token = await s.login('pc1');
 
-    // 模拟售电侧 30 支队伍都已被其他人类占用（pc2 占 RET1，其余按机器人占位视为不可接管）
+    // 模拟售电侧 27 支队伍都已被其他人类占用（pc2 占 RET1，其余按机器人占位视为不可接管）
     for (const t of s.state.game.teams) {
       if (t.role === 'RET' && t.owner !== 'pc2') t.owner = `bot-${t.teamId}`;
     }
@@ -236,8 +236,8 @@ describe('滚动出清与结算视图', () => {
     expect((await s.post('/api/run/spot', { force: true }, token)).body.ok).toBe(true);
     const res = await s.get('/api/results', token);
     expect(res.ready).toBe(true);
-    expect(res.ranking.gens).toHaveLength(30);
-    expect(res.ranking.loads).toHaveLength(30);
+    expect(res.ranking.gens).toHaveLength(27);
+    expect(res.ranking.loads).toHaveLength(27);
     expect(res.ranking.gens[0].rank).toBe(1);
     expect(res.summary.my.rank).toBeGreaterThan(0);
     expect(res.bills.length).toBeGreaterThan(0);

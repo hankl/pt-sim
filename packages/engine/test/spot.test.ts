@@ -2,7 +2,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BIDS,
+  NETWORK,
   RESERVE,
+  SYSTEM,
   UNIT_TECH,
   buildCommitment,
   buildNodeStack,
@@ -44,10 +46,13 @@ function mkUnit(kind: 'COAL' | 'GAS', i: number): { unit: SpotUnit; bid: GenBid 
   };
 }
 
-const fleet = [...Array.from({ length: 30 }, (_, i) => mkUnit('COAL', i)), ...Array.from({ length: 30 }, (_, i) => mkUnit('GAS', i))];
+const fleet = [
+  ...Array.from({ length: SYSTEM.teamsPerSide }, (_, i) => mkUnit('COAL', i)),
+  ...Array.from({ length: SYSTEM.teamsPerSide }, (_, i) => mkUnit('GAS', i)),
+];
 const units = fleet.map((x) => x.unit);
 const bids = fleet.map((x) => x.bid);
-/** 系统实时负荷（MW）= 单负荷 MWh/15min × 30 ÷ 0.25 */
+/** 系统实时负荷（MW）= 单负荷 MWh/15min × 27 ÷ 0.25 */
 const loadMw = systemLoadMwh().map((v) => v / 0.25);
 
 const commitment = buildCommitment(units, bids, loadMw, {});
@@ -82,7 +87,7 @@ describe('日前报价校验（指南表 9）', () => {
 });
 
 describe('机组组合', () => {
-  it('高峰容量不足 → 启动 2 台燃机（18,000 + 500 备用 > 18,000）', () => {
+  it('高峰容量不足 → 启动 2 台燃机（16,200 + 500 备用 > 16,200）', () => {
     const started = Object.entries(commitment.startups).filter(([, n]) => n > 0);
     expect(started).toHaveLength(2);
     expect(started.every(([id]) => id.startsWith('GAS'))).toBe(true);
@@ -139,8 +144,8 @@ describe('出清结果与安全校核', () => {
     expect(result.checks.reserveDownOk).toBe(true);
     expect(result.checks.rampOk).toBe(true);
     expect(result.checks.infeasibleIntervals).toEqual([]);
-    expect(result.checks.maxFlowMw['L23']!).toBeLessThanOrEqual(13_200 + 1e-6);
-    expect(result.checks.maxFlowMw['L13']!).toBeLessThanOrEqual(9_600 + 1e-6);
+    expect(result.checks.maxFlowMw['L23']!).toBeLessThanOrEqual(NETWORK.lines[1]!.limitMw + 1e-6);
+    expect(result.checks.maxFlowMw['L13']!).toBeLessThanOrEqual(NETWORK.lines[2]!.limitMw + 1e-6);
   });
 });
 
@@ -152,16 +157,16 @@ describe('电价', () => {
   });
 
   it('高峰 L23 阻塞：节点 2 < 参考节点 < 节点 3', () => {
-    const iv = result.intervals[72]!; // 18:00 峰值 18,000 MW
-    expect(iv.loadMw).toBe(18_000);
+    const iv = result.intervals[72]!; // 18:00 峰值 16,200 MW
+    expect(iv.loadMw).toBe(16_200);
     expect(iv.congested).toBe(true);
     expect(iv.binding?.lineId).toBe('L23');
     expect(iv.nodePriceC[2]).toBe(35_000); // 煤机边际段 350
     expect(iv.nodePriceC[1]).toBe(42_500); // 燃机边际段 425
     // LMP₃ = 2λ − MCc = 2×425 − 350 = 500
     expect(iv.nodePriceC[3]).toBe(50_000);
-    // 统一价 = 按出清电量加权 = (350×17,200 + 425×800)/18,000
-    expect(iv.uniformPriceC).toBe(35_333);
+    // 统一价 = 按出清电量加权 = (350×15,533.33 + 425×666.67)/16,200
+    expect(iv.uniformPriceC).toBe(35_309);
   });
 
   it('关闭网络后退化为全系统统一价（无阻塞）', () => {
@@ -179,16 +184,17 @@ describe('电价', () => {
 });
 
 describe('网络降维', () => {
-  it('峰值 18,000 MW 时煤机总出力上限 17,200 MW（L23 限额 13,200）', () => {
-    const b = coalInjectionBounds(18_000);
-    expect(b.hiMw).toBeCloseTo(17_200, 6);
-    expect(b.byLine.find((x) => x.lineId === 'L23')!.hiMw).toBeCloseTo(17_200, 6);
+  it('峰值 16,200 MW 时煤机总出力上限 15,533.33 MW（L23 限额 11,900）', () => {
+    // hi = L23 限额 / PTDF(L23→节点2) − 系统负荷 = 11,900 / 0.375 − 16,200
+    const b = coalInjectionBounds(SYSTEM.peakLoadMw);
+    expect(b.hiMw).toBeCloseTo(15_533.3333, 3);
+    expect(b.byLine.find((x) => x.lineId === 'L23')!.hiMw).toBeCloseTo(15_533.3333, 3);
   });
 
-  it('低谷 10,008 MW 时网络不构成约束', () => {
-    const b = coalInjectionBounds(10_008);
+  it('低谷 9,007.2 MW 时网络不构成约束', () => {
+    const b = coalInjectionBounds(SYSTEM.valleyLoadMw);
     expect(b.loMw).toBeLessThan(7_200);
-    expect(b.hiMw).toBeGreaterThan(18_000);
+    expect(b.hiMw).toBeGreaterThan(SYSTEM.peakLoadMw);
   });
 });
 
@@ -233,16 +239,19 @@ describe('1 维最优分配（optimizeSplit）', () => {
 describe('现货 · 属性测试', () => {
   it('任意负荷曲线下出力守恒且线路不越限', () => {
     fc.assert(
-      fc.property(fc.array(fc.integer({ min: 9_000, max: 18_000 }), { minLength: 96, maxLength: 96 }), (loads) => {
-        const r = clearSpot(units, bids, loads, {});
-        for (const iv of r.intervals) {
-          const total = Object.values(iv.outputMw).reduce((a, b) => a + b, 0);
-          expect(total).toBeCloseTo(iv.loadMw, 3);
-        }
-        expect(r.checks.maxFlowMw['L23']!).toBeLessThanOrEqual(13_200 + 1e-6);
-        expect(r.checks.maxFlowMw['L13']!).toBeLessThanOrEqual(9_600 + 1e-6);
-        expect(r.checks.maxFlowMw['L12']!).toBeLessThanOrEqual(12_800 + 1e-6);
-      }),
+      fc.property(
+        fc.array(fc.integer({ min: 9_000, max: SYSTEM.peakLoadMw }), { minLength: 96, maxLength: 96 }),
+        (loads) => {
+          const r = clearSpot(units, bids, loads, {});
+          for (const iv of r.intervals) {
+            const total = Object.values(iv.outputMw).reduce((a, b) => a + b, 0);
+            expect(total).toBeCloseTo(iv.loadMw, 3);
+          }
+          expect(r.checks.maxFlowMw['L23']!).toBeLessThanOrEqual(NETWORK.lines[1]!.limitMw + 1e-6);
+          expect(r.checks.maxFlowMw['L13']!).toBeLessThanOrEqual(NETWORK.lines[2]!.limitMw + 1e-6);
+          expect(r.checks.maxFlowMw['L12']!).toBeLessThanOrEqual(NETWORK.lines[0]!.limitMw + 1e-6);
+        },
+      ),
       { numRuns: 15 },
     );
   });
@@ -311,7 +320,8 @@ describe('全链路：中长期 → 现货 → 结算', () => {
     };
     const out = settleDay([...genInputs, loadInput]);
     expect(out.checks.balanced).toBe(true);
-    expect(out.bills).toHaveLength(31);
+    // 27 台煤机账单 + 1 个汇总负荷账单
+    expect(out.bills).toHaveLength(SYSTEM.teamsPerSide + 1);
     // 售电商平均购电成本应落在现货价区间内
     const ret = out.bills.find((b) => b.resourceId === 'LOAD-ALL')!;
     expect(ret.totals.avgPurchasePriceYuan!).toBeGreaterThan(200);
