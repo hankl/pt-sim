@@ -15,6 +15,7 @@ const host = process.env.HOST ?? '127.0.0.1';
 const basePath = normalizeBasePath(process.env.PT_BASE_PATH);
 await app.listen({ port, host });
 console.log(
-  `pt-sim 练习台已启动：http://${host === '0.0.0.0' ? 'localhost' : host}:${port}${basePath || '/'}` +
+  `pt-sim 练习台已启动：http://${host === '0.0.0.0' ? '0.0.0.0' : host}:${port}${basePath || '/'}` +
+    (host === '0.0.0.0' ? '（监听所有网卡）' : '') +
     (basePath ? `（同时兼容根路径访问）` : ''),
 );

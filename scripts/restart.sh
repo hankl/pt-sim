@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 一键重启 pt-sim API（默认 http://127.0.0.1:5178/ptsim）
 #
-#   bash scripts/restart.sh              # 或 pnpm restart
-#   PORT=8080 HOST=0.0.0.0 bash scripts/restart.sh
+#   bash scripts/restart.sh              # 或 pnpm restart（默认监听 0.0.0.0，可被反代/局域网访问）
+#   PORT=8080 HOST=127.0.0.1 bash scripts/restart.sh   # 只允许本机访问
 #
 # 做的事：结束本项目占用该端口的旧进程 → 后台 nohup 启动 → 轮询健康检查 → 打印结果。
 # 日志固定写到 services/api/api.log（已 gitignore）。
@@ -12,8 +12,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 API_DIR="$ROOT/services/api"
 LOG="$API_DIR/api.log"
 PORT="${PORT:-5178}"
-HOST="${HOST:-127.0.0.1}"
+# 默认绑 0.0.0.0：部署时由 nginx 反代或直接用 IP 访问；本机调试可显式传 HOST=127.0.0.1
+HOST="${HOST:-0.0.0.0}"
 URL="http://127.0.0.1:$PORT/ptsim"
+
+# 对外访问提示：绑 0.0.0.0 时给出本机 IP，避免误判成 localhost 打不开
+lan_ip() {
+  hostname -I 2>/dev/null | awk '{print $1}'
+}
 STOP_TIMEOUT=8
 START_TIMEOUT=40
 
@@ -96,6 +102,10 @@ done
 
 if [ "$ok" = "1" ]; then
   say "✓ 已启动：${URL}（HTTP 200，PID ${newpid}）"
+  if [ "$HOST" = "0.0.0.0" ]; then
+    ip="$(lan_ip)"
+    [ -n "$ip" ] && say "  局域网/反代入口：http://${ip}:${PORT}/ptsim"
+  fi
   # 打印启动日志里有用的一行（场次/账号/恢复信息）
   grep -E "人类账号|已恢复|重开一场|已启动" "${LOG}" | tail -n 3
 else

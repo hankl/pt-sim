@@ -14,8 +14,9 @@ pnpm api                       # → http://127.0.0.1:5178/ptsim/
 HOST=0.0.0.0 PORT=8080 pnpm api  # 局域网/服务器部署
 
 # 一键重启（后台常驻 + 健康检查，日志 services/api/api.log）
+# 默认监听 0.0.0.0（反代/局域网可访问），仅本机调试时传 HOST=127.0.0.1
 pnpm run restart               # 等价于 bash scripts/restart.sh
-PORT=8080 HOST=0.0.0.0 pnpm run restart
+PORT=8080 HOST=127.0.0.1 pnpm run restart
 
 pnpm --filter @pt/engine demo           # 54 主体跑一场基荷集中竞价，看市场基准价
 pnpm --filter @pt/engine demo:rolling   # 复现操作指南第 3 章滚动撮合教学场次
