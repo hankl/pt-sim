@@ -9,6 +9,7 @@ import {
   DEFAULT_BIDS,
   MWH,
   RESOURCES,
+  SYSTEM,
   UNIT_TECH,
   baseContractCurve,
   buildCommitment,
@@ -33,7 +34,7 @@ import {
   type SettlementResult,
 } from '@pt/engine';
 
-export const TEAMS = 30;
+export const TEAMS = SYSTEM.teamsPerSide;
 export const INTERVALS = 96;
 
 export const coalId = (i: number) => `煤机${i}`;
