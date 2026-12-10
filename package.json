@@ -8,6 +8,7 @@
     "test": "pnpm -r --filter @pt/engine --filter @pt/api test",
     "test:watch": "pnpm -r --filter @pt/engine --filter @pt/api test:watch",
     "api": "pnpm --filter @pt/api start",
+    "restart": "bash scripts/restart.sh",
     "api:dev": "pnpm --filter @pt/api dev",
     "typecheck": "pnpm -r --filter './packages/*' --filter './services/*' exec tsc --noEmit"
   },
