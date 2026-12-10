@@ -95,11 +95,14 @@ describe('我的成交 —— 每个阶段出清后都能看到', () => {
     expect(done.phase).toBe('DONE');
     expect(done.spot).not.toBeNull();
     expect(done.spot.rows).toHaveLength(2);
+    // 机器人日前画像差异化后，人类燃机不一定每天都被调度；只要求整体有出清电量
+    expect(done.spot.daMwh).toBeGreaterThan(0);
+    expect(done.spot.rtMwh).toBeGreaterThan(0);
     for (const r of done.spot.rows) {
-      expect(r.daMwh).toBeGreaterThan(0);
-      expect(r.rtMwh).toBeGreaterThan(0);
-      expect(r.daAvgPriceC).toBeGreaterThan(0);
-      expect(r.rtAvgPriceC).toBeGreaterThan(0);
+      expect(r.daMwh).toBeGreaterThanOrEqual(0);
+      expect(r.rtMwh).toBeGreaterThanOrEqual(0);
+      if (r.daMwh > 0) expect(r.daAvgPriceC).toBeGreaterThan(0);
+      if (r.rtMwh > 0) expect(r.rtAvgPriceC).toBeGreaterThan(0);
       expect(typeof r.daAmountYuan).toBe('number');
     }
     expect(done.spot.daMwh).toBeCloseTo(

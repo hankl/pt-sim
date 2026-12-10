@@ -9,6 +9,7 @@ import {
   DEFAULT_BIDS,
   MWH,
   RESOURCES,
+  SETTLEMENT,
   UNIT_TECH,
   baseContractCurve,
   buildCommitment,
@@ -40,9 +41,15 @@ import {
   BOT_ROLLING_BEAT_MIN_MS,
   BOT_ROLLING_OPEN_BUFFER_MAX_MS,
   BOT_ROLLING_OPEN_BUFFER_MIN_MS,
+  botRollingAnchorYuan,
   botRollingPriceX10,
   botRollingQty,
+  clampBotRollingPriceX10,
+  genBotProfile,
+  retBotProfile,
   shuffleInPlace,
+  type GenBotProfile,
+  type RetBotProfile,
 } from './botStrategy.js';
 import { assignTeams, botRollingPriceRange, type GameConfig, type UserConfig } from './config.js';
 
@@ -128,6 +135,8 @@ export interface BotRollingSchedule {
   nextBeatAtMs: number;
   /** 按 atMs 升序排列的动作队列 */
   jobs: BotRollingJob[];
+  /** 机器人在滚动开始时的全天实时出力预测（资源 -> MWh），用于净仓考核控制 */
+  expectedRtMwh: Record<string, number>;
 }
 
 export interface DayResult {
@@ -162,52 +171,128 @@ const clampPrice10 = (yuan: number) =>
 
 export const perLoadRtMwh = systemLoadMwh().map((v) => v / TEAMS_PER_SIDE);
 export const rtLoadMw = perLoadRtMwh.map((v) => (v * TEAMS_PER_SIDE) / 0.25);
+export const perLoadDayMwh = perLoadRtMwh.reduce((sum, v) => sum + v, 0);
 
 // ───────────────────────── 机器人策略 ─────────────────────────
 
-export function botBaseDeclaration(resourceId: string, rand: () => number): Declaration {
+const isGenProfile = (p: GenBotProfile | RetBotProfile | undefined): p is GenBotProfile =>
+  Boolean(p && 'coalBaseOfferRatio' in p);
+const isRetProfile = (p: GenBotProfile | RetBotProfile | undefined): p is RetBotProfile =>
+  Boolean(p && 'baseLoadRatio' in p);
+
+/** 均分总量到各段，最后一段吸收取整残差 */
+function splitQty(total: number, weights: readonly number[]): number[] {
+  const sum = weights.reduce((s, w) => s + w, 0);
+  const out: number[] = [];
+  let used = 0;
+  for (let i = 0; i < weights.length; i++) {
+    const q = i === weights.length - 1 ? total - used : Math.round((total * weights[i]!) / sum);
+    out.push(q);
+    used += q;
+  }
+  return out;
+}
+
+export function botBaseDeclaration(
+  resourceId: string,
+  rand: () => number,
+  profile?: GenBotProfile | RetBotProfile,
+): Declaration {
   const jitter = (base: number, pct: number) => base * (1 + (rand() * 2 - 1) * pct);
+
   if (resourceId.startsWith('煤机')) {
+    const gen = isGenProfile(profile) ? profile : genBotProfile('GEN1');
     const ends = [240, 330, 420, 510, 600];
+    const qtys = splitQty(
+      Math.round(RESOURCES.COAL.dayQuotaMwh * gen.coalBaseOfferRatio),
+      [0.9, 1.1, 1, 1, 1],
+    );
     const segments = ends.map((e, k) => {
       const from = k === 0 ? 240 : ends[k - 1]!;
-      const weight = [0.9, 1.1, 1, 1, 1][k]!;
       return {
-        qty: Math.round((RESOURCES.COAL.dayQuotaMwh / 5) * weight),
-        priceX10: clampPrice10(marginalCostYuanPerMwh('COAL', (from + e) / 2) * jitter(1.05, 0.05)),
+        qty: qtys[k]!,
+        priceX10: clampPrice10(
+          marginalCostYuanPerMwh('COAL', (from + e) / 2) * gen.basePriceFactor * jitter(1, 0.03),
+        ),
       };
     });
     for (let k = 1; k < segments.length; k++)
       if (segments[k]!.priceX10 <= segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10 + 10;
     return { resourceId, side: 'SELL', segments };
   }
+
   if (resourceId.startsWith('燃机')) {
+    const gen = isGenProfile(profile) ? profile : genBotProfile('GEN1');
     const ends = [80, 160, 240, 320, 400];
+    // 燃机没有中长期收益回收考核，基荷不再只象征性报 1,500 MWh。
+    const qtys = splitQty(Math.round(RESOURCES.GAS.dayQuotaMwh * gen.gasBaseOfferRatio), [1, 1, 1, 1, 1]);
     const segments = ends.map((e, k) => {
       const from = k === 0 ? 80 : ends[k - 1]!;
-      return { qty: 300, priceX10: clampPrice10(marginalCostYuanPerMwh('GAS', (from + e) / 2) * jitter(1.02, 0.04)) };
+      return {
+        qty: qtys[k]!,
+        priceX10: clampPrice10(
+          marginalCostYuanPerMwh('GAS', (from + e) / 2) * gen.basePriceFactor * jitter(1, 0.03),
+        ),
+      };
     });
     for (let k = 1; k < segments.length; k++)
       if (segments[k]!.priceX10 <= segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10 + 10;
     return { resourceId, side: 'SELL', segments };
   }
-  const expectedSpot = 395 + rand() * 70;
+
+  const ret = isRetProfile(profile) ? profile : retBotProfile('RET1');
+  // 售电基荷优先锁足 80% 底仓；报价要足够高才能在统一出清里拿到量。
+  const total = Math.round(perLoadDayMwh * ret.baseLoadRatio * (0.98 + rand() * 0.04));
   const ratios = [0.35, 0.25, 0.2, 0.12, 0.08];
-  const segments = ratios.map((r, k) => ({
-    qty: Math.round(11_387.3 * (0.95 + rand() * 0.15) * r),
-    priceX10: clampPrice10(expectedSpot * (1.12 - k * 0.06)),
+  const qtys = splitQty(total, ratios);
+  const ref = 500 + ret.baseBidPremiumYuan + (rand() * 2 - 1) * 8;
+  const segments = ratios.map((_, k) => ({
+    qty: qtys[k]!,
+    priceX10: clampPrice10(ref * (1 - k * 0.015)),
   }));
   for (let k = 1; k < segments.length; k++)
     if (segments[k]!.priceX10 >= segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10 - 10;
   return { resourceId, side: 'BUY', segments };
 }
 
-export function botGenBid(unitId: string, kind: 'COAL' | 'GAS', rand: () => number): GenBid {
+/** 售电日前 96 点：多数照实时曲线报，少数激进画像在 95%~105% 免考带内微调 */
+function botLoadPoints(profile: RetBotProfile): number[] {
+  if (profile.daLoadStyle === 'FLAT') {
+    return perLoadRtMwh.map((v) => Math.round(v * 10) / 10);
+  }
+  const avg = perLoadDayMwh / INTERVALS;
+  return perLoadRtMwh.map((v) => {
+    const shape = 1 + (v / avg - 1) * 0.12;
+    const factor = Math.min(1.05, Math.max(0.95, shape * profile.daLoadFactor));
+    return Math.round(v * factor * 10) / 10;
+  });
+}
+
+export function botGenBid(
+  unitId: string,
+  kind: 'COAL' | 'GAS',
+  rand: () => number,
+  profile?: GenBotProfile,
+): GenBid {
+  const index = Number(unitId.match(/(\d+)$/)?.[1] ?? 1);
+  const gen = profile ?? genBotProfile(`GEN${index}`);
   const ends = kind === 'COAL' ? [240, 330, 420, 510, 600] : [80, 160, 240, 320, 400];
   const segments = ends.map((e, k) => {
-    const from = k === 0 ? ends[0]! - (kind === 'COAL' ? 0 : 0) : ends[k - 1]!;
+    const from = k === 0 ? 0 : ends[k - 1]!;
     const mid = (from + e) / 2;
-    return { endMw: e, priceX10: clampPrice10(marginalCostYuanPerMwh(kind, mid) * (1 + rand() * 0.1)) };
+    // 日前画像：保出清略压价 / 成本报价 / 高峰卡位
+    const shape =
+      gen.daStyle === 'COMPETITIVE'
+        ? 0.96 + k * 0.008
+        : gen.daStyle === 'PEAKER'
+          ? 0.92 + k * 0.05
+          : 1;
+    return {
+      endMw: e,
+      priceX10: clampPrice10(
+        marginalCostYuanPerMwh(kind, mid) * gen.daPriceFactor * shape * (1 + (rand() * 2 - 1) * 0.02),
+      ),
+    };
   });
   for (let k = 1; k < segments.length; k++)
     if (segments[k]!.priceX10 < segments[k - 1]!.priceX10) segments[k]!.priceX10 = segments[k - 1]!.priceX10;
@@ -265,21 +350,30 @@ export function createGame(cfg: GameConfig, seed = 20261206): Game {
   }
 
   const declarations = new Map<string, Declaration>();
+  const genByIndex = new Map<number, GenBotProfile>();
+  const retByIndex = new Map<number, RetBotProfile>();
   for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
-    declarations.set(coalId(i), botBaseDeclaration(coalId(i), rand));
-    declarations.set(gasId(i), botBaseDeclaration(gasId(i), rand));
-    declarations.set(loadId(i), botBaseDeclaration(loadId(i), rand));
+    const gen = genBotProfile(`GEN${i}`);
+    const ret = retBotProfile(`RET${i}`);
+    genByIndex.set(i, gen);
+    retByIndex.set(i, ret);
+    declarations.set(coalId(i), botBaseDeclaration(coalId(i), rand, gen));
+    declarations.set(gasId(i), botBaseDeclaration(gasId(i), rand, gen));
+    declarations.set(loadId(i), botBaseDeclaration(loadId(i), rand, ret));
   }
 
   const bidRand = mulberry32(seed + 11);
   const genBids = new Map<string, GenBid>();
   for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
-    genBids.set(coalId(i), botGenBid(coalId(i), 'COAL', bidRand));
-    genBids.set(gasId(i), botGenBid(gasId(i), 'GAS', bidRand));
+    const gen = genByIndex.get(i)!;
+    genBids.set(coalId(i), botGenBid(coalId(i), 'COAL', bidRand, gen));
+    genBids.set(gasId(i), botGenBid(gasId(i), 'GAS', bidRand, gen));
   }
 
   const loadPoints = new Map<string, number[]>();
-  for (let i = 1; i <= TEAMS_PER_SIDE; i++) loadPoints.set(loadId(i), perLoadRtMwh.map((v) => Math.round(v * 10) / 10));
+  for (let i = 1; i <= TEAMS_PER_SIDE; i++) {
+    loadPoints.set(loadId(i), botLoadPoints(retByIndex.get(i)!));
+  }
 
   // 人类机组默认给「公告默认报价」做起点（明显低于满发边际成本，不动它要吃亏）
   for (const h of humans) {
@@ -457,6 +551,21 @@ export function runBase(game: Game): ClearingResult {
   return game.baseResult;
 }
 
+function forecastRtMwh(game: Game): Record<string, number> {
+  const { units, bids } = buildFleet();
+  const effectiveBids = bids.map((b) => game.genBids.get(b.unitId) ?? b);
+  const commitment = buildCommitment(units, effectiveBids, rtLoadMw, {});
+  const rt = clearSpot(units, effectiveBids, rtLoadMw, { commitment });
+  const out: Record<string, number> = {};
+  for (const unit of units) {
+    out[unit.unitId] = rt.intervals.reduce(
+      (sum, iv) => sum + (iv.outputMw[unit.unitId] ?? 0) * 0.25,
+      0,
+    );
+  }
+  return out;
+}
+
 export function startRolling(game: Game, seed = 7): void {
   const rand = mulberry32(seed);
   const base = game.baseResult!;
@@ -475,7 +584,7 @@ export function startRolling(game: Game, seed = 7): void {
 
   // 不再在 t=0 把全部机器人挂单一次性灌入盘口：
   // 先留 5~10 秒缓冲期，再按心跳分批唤醒打乱后的机器人。
-  game.botSchedule = planBotRollingSchedule(game, rand, Date.now());
+  game.botSchedule = planBotRollingSchedule(game, rand, Date.now(), forecastRtMwh(game));
   game.market = market;
   game.phase = 'ROLLING';
 }
@@ -496,22 +605,19 @@ interface BotJobIntent {
  * 3. 每轮切成 2~4 个机器人的小批，每批间隔 2~5 秒；
  * 4. 第一批延后 5~10 秒，给人类同样的开盘起跑线。
  */
-function planBotRollingSchedule(game: Game, rand: () => number, nowMs: number): BotRollingSchedule {
+function planBotRollingSchedule(
+  game: Game,
+  rand: () => number,
+  nowMs: number,
+  expectedRtMwh: Record<string, number>,
+): BotRollingSchedule {
   const bots = game.teams.filter((t) => !game.humanByTeam.has(t.teamId));
   const plans = new Map<string, BotJobIntent[]>();
 
   for (const team of bots) {
-    const index = Number(team.teamId.replace(/\D/g, ''));
     const blocks = shuffleInPlace(Array.from({ length: 6 }, (_, i) => i), rand);
-    const jobs: BotJobIntent[] = [];
-    for (const blockNo of blocks) {
-      // 部分发电队在中后段换向，和人类一样需要先撤单再反向报价
-      if (team.role === 'GEN' && index % 5 === 0 && blockNo >= 2) {
-        jobs.push({ blockNo, action: 'FLIP' });
-      }
-      jobs.push({ blockNo, action: 'QUOTE' });
-    }
-    plans.set(team.teamId, jobs);
+    // 换向不再预先写死：每次心跳根据实时净仓、盘口溢价与冷却动态决定。
+    plans.set(team.teamId, blocks.map((blockNo) => ({ blockNo, action: 'QUOTE' as const })));
   }
 
   // 每一轮都把仍有动作的机器人重新洗牌，每人执行一个动作
@@ -538,17 +644,242 @@ function planBotRollingSchedule(game: Game, rand: () => number, nowMs: number): 
         teamId,
         blockNo: job.blockNo,
         action: job.action,
-        // 每个资源需要「拆量抖动 + 偏差档位 + 偏差幅度 + 方向」四个随机数
+        // 预留足够随机数：换向判断、吃单判断、每资源拆量/报价
         rand:
           job.action === 'QUOTE'
-            ? Array.from({ length: (game.teamById.get(teamId)?.resources.length ?? 1) * 4 }, () => rand())
+            ? Array.from({ length: 24 }, () => rand())
             : [],
       });
     }
     atMs += randInt(rand, BOT_ROLLING_BEAT_MIN_MS, BOT_ROLLING_BEAT_MAX_MS);
   }
 
-  return { nextBeatAtMs: jobs[0]?.atMs ?? 0, jobs };
+  return { nextBeatAtMs: jobs[0]?.atMs ?? 0, jobs, expectedRtMwh };
+}
+
+/** 某资源当日基荷 + 滚动已成交的净仓位（自然方向为正） */
+export function resourceNetMwh(game: Game, resourceId: string): number {
+  const isLoad = resourceId.startsWith('负荷');
+  let net = game.baseResult?.fills.find((f) => f.resourceId === resourceId)?.qty ?? 0;
+  for (const trade of game.market.trades()) {
+    if (trade.buyResourceId === resourceId) net += isLoad ? trade.qty : -trade.qty;
+    if (trade.sellResourceId === resourceId) net += isLoad ? -trade.qty : trade.qty;
+  }
+  return net;
+}
+
+/**
+ * 净仓位 + 同方向在簿未成交量的投影。
+ * 只看同方向挂单：反向挂单可能在换向时被撤销，不能拿来抵扣风险。
+ */
+function resourceProjectedNetMwh(
+  game: Game,
+  resourceId: string,
+  direction: 'FORWARD' | 'REVERSE' = 'FORWARD',
+): number {
+  let net = resourceNetMwh(game, resourceId);
+  for (const order of game.market.restingOrders({ resourceId })) {
+    if (order.bucket !== direction) continue;
+    const remaining = order.qty - order.filled;
+    net += direction === 'FORWARD' ? remaining : -remaining;
+  }
+  return net;
+}
+
+/** 资源当日的目标净仓区间；煤机把 2,880 MWh 免考区纳入，售电严格 80%~120% */
+function botNetTarget(game: Game, team: Team, resourceId: string): { lower: number; upper: number } {
+  if (team.role === 'RET') {
+    const profile = retBotProfile(team.teamId);
+    // 留一点安全边距，避免最后几笔在簿成交把净仓顶出免考带
+    return {
+      lower: perLoadDayMwh * profile.targetLowerRatio + 100,
+      upper: perLoadDayMwh * profile.targetUpperRatio - 100,
+    };
+  }
+  const profile = genBotProfile(team.teamId);
+  if (resourceId.startsWith('燃机')) {
+    // 燃机没有中长期收益回收，只需受日额度约束
+    return { lower: 0, upper: RESOURCES.GAS.dayQuotaMwh };
+  }
+  const expected = game.botSchedule?.expectedRtMwh?.[resourceId] ?? 0;
+  const exempt = SETTLEMENT.genRecycle.lowPositionExemptMwh;
+  const lowRef = expected * profile.netLowerRatio;
+  const highRef = expected * profile.netUpperRatio;
+  return {
+    lower: lowRef > exempt ? lowRef + 100 : 0,
+    upper: Math.max(exempt, highRef - 150),
+  };
+}
+
+/** 主动吃对手方流动性：返回成交/受理数量 */
+function takeLiquidity(
+  game: Game,
+  resourceId: string,
+  blockNo: number,
+  side: 'BUY' | 'SELL',
+  limitPriceX10: number,
+  maxQtyMwh: number,
+  atMs: number,
+): number {
+  const depth = game.market.depth(blockNo, 20);
+  const levels = side === 'SELL' ? depth.bids : depth.asks;
+  let available = 0;
+  for (const level of levels) {
+    if (side === 'SELL' ? level.priceX10 >= limitPriceX10 : level.priceX10 <= limitPriceX10) {
+      available += level.qty;
+    }
+  }
+  const qty = Math.min(Math.floor(maxQtyMwh), Math.floor(available));
+  if (qty < ROLLING.minOrderQtyMwh) return 0;
+  const priceX10 = Math.min(
+    ROLLING.priceMaxX10,
+    Math.max(ROLLING.priceMinX10, Math.round(limitPriceX10)),
+  );
+  try {
+    game.market.submit({ resourceId, blockNo, priceX10, qty, nowMs: atMs });
+    return qty;
+  } catch {
+    return 0;
+  }
+}
+
+function tryFlip(game: Game, teamId: string, blockNo: number, target: 'FORWARD' | 'REVERSE', atMs: number): boolean {
+  if (game.market.directionOf(teamId, blockNo) === target) return true;
+  if (game.market.flipCooldownRemainingSec(teamId, blockNo, atMs) > 0) return false;
+  try {
+    game.market.flipDirection(teamId, blockNo, atMs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 发电机器人跨标的扫盘：发现明显高于公允价的买盘就主动吃单，
+ * 而不是只守着自己本轮负责的标的。
+ */
+function genOpportunisticTake(
+  game: Game,
+  team: Team,
+  profile: GenBotProfile,
+  atMs: number,
+  rand: () => number,
+): boolean {
+  for (let blockNo = 0; blockNo < 6; blockNo++) {
+    const direction = game.market.directionOf(team.teamId, blockNo);
+    const depth = game.market.depth(blockNo, 1);
+    for (const resourceId of team.resources) {
+      const side = game.market.sideOf(resourceId, blockNo);
+      const target = botNetTarget(game, team, resourceId);
+      const proj = resourceProjectedNetMwh(game, resourceId, direction);
+      const quota = game.market.quota(resourceId, blockNo);
+      const avail = direction === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
+      const room =
+        direction === 'FORWARD'
+          ? Math.max(0, target.upper - proj)
+          : Math.max(0, proj - target.lower);
+      const qty = Math.min(avail, room);
+      if (qty < ROLLING.minOrderQtyMwh) continue;
+      const anchor = botRollingAnchorYuan(blockNo);
+
+      if (side === 'SELL' && depth.bestBidX10 !== null) {
+        const underTarget = !resourceId.startsWith('燃机') && direction === 'FORWARD' && proj < target.lower;
+        const limit = Math.round((anchor + (underTarget ? -40 : profile.takePremiumYuan)) * 10);
+        const chance = underTarget ? Math.max(profile.takeChance, 0.8) : profile.takeChance;
+        if (depth.bestBidX10 >= limit && rand() < chance) {
+          takeLiquidity(game, resourceId, blockNo, 'SELL', limit, qty, atMs);
+          return true;
+        }
+      } else if (side === 'BUY' && depth.bestAskX10 !== null) {
+        const limit = Math.round((anchor - profile.takePremiumYuan) * 10);
+        if (depth.bestAskX10 <= limit && rand() < profile.takeChance) {
+          takeLiquidity(game, resourceId, blockNo, 'BUY', limit, qty, atMs);
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 售电机器人跨标的寻找高溢价买盘/低价卖盘：
+ * 净仓仍高于 80% 时换向卖出套利；净仓低于 120% 时换向低吸补仓。
+ */
+function retOpportunisticArbitrage(
+  game: Game,
+  team: Team,
+  profile: RetBotProfile,
+  atMs: number,
+  rand: () => number,
+): boolean {
+  if (!profile.allowFlip) return false;
+  const load = team.resources[0]!;
+  const target = botNetTarget(game, team, load);
+  const projSell = resourceProjectedNetMwh(game, load, 'REVERSE');
+  const projBuy = resourceProjectedNetMwh(game, load, 'FORWARD');
+  const anchorOf = (blockNo: number) => botRollingAnchorYuan(blockNo);
+
+  // 高抛：找全市场最高溢价买盘
+  if (projSell > target.lower + 50) {
+    let best = { blockNo: -1, bidX10: -1 };
+    for (let blockNo = 0; blockNo < 6; blockNo++) {
+      if (game.market.directionOf(team.teamId, blockNo) !== 'FORWARD') continue;
+      if (game.market.flipCooldownRemainingSec(team.teamId, blockNo, atMs) > 0) continue;
+      if (game.market.quota(load, blockNo).maxReverseOrderMwh <= 0) continue;
+      const bid = game.market.depth(blockNo, 1).bestBidX10;
+      if (bid === null) continue;
+      if (bid / 10 < anchorOf(blockNo) + profile.sellPremiumYuan) continue;
+      if (bid > best.bidX10) best = { blockNo, bidX10: bid };
+    }
+    if (best.blockNo >= 0 && rand() < 0.75) {
+      if (tryFlip(game, team.teamId, best.blockNo, 'REVERSE', atMs)) {
+        const depth = game.market.depth(best.blockNo, 20);
+        const limit = Math.round((anchorOf(best.blockNo) + profile.sellPremiumYuan) * 10);
+        const quota = game.market.quota(load, best.blockNo);
+        const room = Math.max(0, projSell - target.lower);
+        const available = depth.bids
+          .filter((l) => l.priceX10 >= limit)
+          .reduce((sum, l) => sum + l.qty, 0);
+        const qty = Math.min(quota.maxReverseOrderMwh, Math.floor(room), Math.floor(available));
+        if (qty >= ROLLING.minOrderQtyMwh) {
+          takeLiquidity(game, load, best.blockNo, 'SELL', limit, qty, atMs);
+        }
+        return true;
+      }
+    }
+  }
+
+  // 低吸：找全市场最低价卖盘
+  if (projBuy < target.upper - 50) {
+    let best = { blockNo: -1, askX10: Number.POSITIVE_INFINITY };
+    for (let blockNo = 0; blockNo < 6; blockNo++) {
+      if (game.market.directionOf(team.teamId, blockNo) !== 'REVERSE') continue;
+      if (game.market.flipCooldownRemainingSec(team.teamId, blockNo, atMs) > 0) continue;
+      if (game.market.quota(load, blockNo).maxForwardOrderMwh <= 0) continue;
+      const ask = game.market.depth(blockNo, 1).bestAskX10;
+      if (ask === null) continue;
+      if (ask / 10 > anchorOf(blockNo) - profile.buyDiscountYuan) continue;
+      if (ask < best.askX10) best = { blockNo, askX10: ask };
+    }
+    if (best.blockNo >= 0 && rand() < 0.75) {
+      if (tryFlip(game, team.teamId, best.blockNo, 'FORWARD', atMs)) {
+        const depth = game.market.depth(best.blockNo, 20);
+        const limit = Math.round((anchorOf(best.blockNo) - profile.buyDiscountYuan) * 10);
+        const quota = game.market.quota(load, best.blockNo);
+        const room = Math.max(0, target.upper - projBuy);
+        const available = depth.asks
+          .filter((l) => l.priceX10 <= limit)
+          .reduce((sum, l) => sum + l.qty, 0);
+        const qty = Math.min(quota.maxForwardOrderMwh, Math.floor(room), Math.floor(available));
+        if (qty >= ROLLING.minOrderQtyMwh) {
+          takeLiquidity(game, load, best.blockNo, 'BUY', limit, qty, atMs);
+        }
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** 执行一个已到点的机器人动作；返回是否处理了该动作 */
@@ -568,21 +899,180 @@ function executeBotJob(game: Game, job: BotRollingJob): number {
     return 1;
   }
 
-  const bucket = market.directionOf(team.teamId, job.blockNo) === 'FORWARD' ? 'FORWARD' : 'REVERSE';
+  const isGen = team.role === 'GEN';
+  const genProfile = isGen ? genBotProfile(team.teamId) : null;
+  const retProfile = isGen ? null : retBotProfile(team.teamId);
+  const anchorYuan = botRollingAnchorYuan(job.blockNo);
+  const anchor10 = Math.round(anchorYuan * 10);
   const priceRange = botRollingPriceRange(game.cfg);
+  const depth = market.depth(job.blockNo, 20);
+  let direction = market.directionOf(team.teamId, job.blockNo);
   let ri = 0;
   const rand = () => job.rand[ri++] ?? 0.5;
 
+  // 先跨标的扫一遍明显的吃单/套利机会（每轮最多一笔，避免过度扫盘）
+  if (isGen && genProfile) {
+    genOpportunisticTake(game, team, genProfile, job.atMs, rand);
+  } else if (retProfile) {
+    retOpportunisticArbitrage(game, team, retProfile, job.atMs, rand);
+  }
+
+  // ── 动态换向：根据净仓、盘口溢价与冷却决定，不再预先写死 ──
+  if (isGen && genProfile) {
+    const coal = team.resources.find((id) => id.startsWith('煤机'))!;
+    const gas = team.resources.find((id) => id.startsWith('燃机'))!;
+    const coalTarget = botNetTarget(game, team, coal);
+    const coalProj = resourceProjectedNetMwh(game, coal, 'FORWARD');
+    const coalNet = resourceNetMwh(game, coal);
+    const gasProj = resourceProjectedNetMwh(game, gas, 'FORWARD');
+    const gasUpper = RESOURCES.GAS.dayQuotaMwh;
+    const cheapAsk = depth.bestAskX10 !== null && depth.bestAskX10 / 10 <= anchorYuan - 18;
+    const goodBid = depth.bestBidX10 !== null && depth.bestBidX10 / 10 >= anchorYuan + 5;
+
+    if (direction === 'FORWARD') {
+      const overTarget = coalNet > coalTarget.upper + 1;
+      const wantBuyback =
+        genProfile.allowBuyback && overTarget && (cheapAsk || coalNet > coalTarget.upper + 200) && rand() < 0.8;
+      if (wantBuyback && tryFlip(game, team.teamId, job.blockNo, 'REVERSE', job.atMs)) {
+        direction = 'REVERSE';
+      }
+    } else {
+      const mustRestore = coalNet < coalTarget.lower + 1;
+      const stillHasRoom = coalProj < coalTarget.upper || gasProj < gasUpper;
+      if ((mustRestore || (stillHasRoom && goodBid)) && tryFlip(game, team.teamId, job.blockNo, 'FORWARD', job.atMs)) {
+        direction = 'FORWARD';
+      }
+    }
+  } else if (retProfile) {
+    const load = team.resources[0]!;
+    const target = botNetTarget(game, team, load);
+    const proj = resourceNetMwh(game, load);
+    const quota = market.quota(load, job.blockNo);
+    const highBid =
+      depth.bestBidX10 !== null && depth.bestBidX10 / 10 >= anchorYuan + retProfile.sellPremiumYuan;
+    const lowAsk =
+      depth.bestAskX10 !== null && depth.bestAskX10 / 10 <= anchorYuan - retProfile.buyDiscountYuan;
+
+    if (direction === 'FORWARD') {
+      const mustSell = proj > target.upper;
+      const arbitrageSell =
+        retProfile.allowFlip && highBid && proj > target.lower + 500 && rand() < 0.55;
+      const strategicSell =
+        retProfile.allowFlip &&
+        proj > target.lower + 100 &&
+        anchorYuan >= 340 &&
+        rand() < 0.35;
+      if ((mustSell || arbitrageSell || strategicSell) && quota.maxReverseOrderMwh > 0) {
+        if (tryFlip(game, team.teamId, job.blockNo, 'REVERSE', job.atMs)) direction = 'REVERSE';
+      }
+    } else {
+      const mustBuy = proj < target.lower;
+      const arbitrageBuy =
+        retProfile.allowFlip && lowAsk && proj < target.upper - 500 && rand() < 0.55;
+      if (mustBuy || arbitrageBuy) {
+        if (tryFlip(game, team.teamId, job.blockNo, 'FORWARD', job.atMs)) direction = 'FORWARD';
+      }
+    }
+  }
+
+  // ── 逐资源：先主动吃单，再按目标净仓挂被动单 ──
   for (const resourceId of team.resources) {
+    const isLoad = resourceId.startsWith('负荷');
+    const isGas = resourceId.startsWith('燃机');
+    const target = botNetTarget(game, team, resourceId);
+    const profile = isGen ? genProfile! : retProfile!;
+    const takeChance = isGen ? genProfile!.takeChance : retProfile!.takeBuyChance;
+    const sellThresholdYuan = isGen ? genProfile!.takePremiumYuan : retProfile!.sellPremiumYuan;
+    const buyThresholdYuan = isGen ? genProfile!.takePremiumYuan : retProfile!.takeDiscountYuan;
+    const side = market.sideOf(resourceId, job.blockNo);
+
+    const quotaBefore = market.quota(resourceId, job.blockNo);
+    const projBefore = resourceProjectedNetMwh(game, resourceId, direction);
+    const availBefore =
+      direction === 'FORWARD' ? quotaBefore.maxForwardOrderMwh : quotaBefore.maxReverseOrderMwh;
+    const roomBefore =
+      direction === 'FORWARD'
+        ? Math.max(0, target.upper - projBefore)
+        : Math.max(0, projBefore - target.lower);
+
+    const underTarget =
+      !isLoad && !isGas && direction === 'FORWARD' && projBefore < target.lower;
+    if (rand() < (underTarget ? Math.max(takeChance, 0.8) : takeChance)) {
+      if (side === 'SELL') {
+        const limit = Math.round((anchorYuan + (underTarget ? -40 : sellThresholdYuan)) * 10);
+        if (depth.bestBidX10 !== null && depth.bestBidX10 >= limit) {
+          takeLiquidity(game, resourceId, job.blockNo, 'SELL', limit, Math.min(availBefore, roomBefore), job.atMs);
+        }
+      } else {
+        const limit = Math.round((anchorYuan - buyThresholdYuan) * 10);
+        if (depth.bestAskX10 !== null && depth.bestAskX10 <= limit) {
+          takeLiquidity(game, resourceId, job.blockNo, 'BUY', limit, Math.min(availBefore, roomBefore), job.atMs);
+        }
+      }
+    }
+
+    // 吃单后重新读取额度与投影，决定剩余被动单
     const quota = market.quota(resourceId, job.blockNo);
-    const maxAvail = bucket === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
-    const qty = botRollingQty(maxAvail, quota.qcapU / MWH, rand);
-    if (qty <= 0) continue;
+    const proj = resourceProjectedNetMwh(game, resourceId, direction);
+    const avail = direction === 'FORWARD' ? quota.maxForwardOrderMwh : quota.maxReverseOrderMwh;
+    const room =
+      direction === 'FORWARD'
+        ? Math.max(0, target.upper - proj)
+        : Math.max(0, proj - target.lower);
+    if (avail <= 0 || room <= 0) continue;
+
+    let fraction = profile.rollingQtyFraction;
+    if (isGas) fraction = Math.min(1, fraction + 0.3);
+    if (isLoad) {
+      if (direction === 'FORWARD' && proj < target.lower) fraction = Math.max(fraction, 0.65);
+      if (direction === 'REVERSE' && proj > target.upper) fraction = Math.max(fraction, 0.65);
+    } else if (!isGas && direction === 'FORWARD' && proj < target.lower) {
+      fraction = Math.max(fraction, 0.7);
+    }
+
+    const qty = Math.min(
+      botRollingQty(avail, quota.qcapU / MWH, rand, fraction),
+      Math.floor(room),
+    );
+    if (qty < ROLLING.minOrderQtyMwh) continue;
+
+    let priceX10 = botRollingPriceX10(job.blockNo, priceRange.min, priceRange.max, rand);
+    let bias = isGen ? genProfile!.rollingPriceBiasYuan : 0;
+    if (isGas) {
+      // 燃机没有回收考核：报价至少高于分块公允价 5 元，敢于在强势盘口卖出
+      bias = Math.max(bias, 5);
+      priceX10 = Math.min(anchor10 + 800, Math.max(priceX10, anchor10 + 50));
+    }
+    // 低于目标下限时转为“补仓/追售”模式，价格至少贴近公允价
+    if (!isLoad && !isGas && direction === 'FORWARD' && proj < target.lower) {
+      // 已跌破 60% 目标：不再惜售，直接在公允价下方追售
+      priceX10 = Math.min(priceX10, anchor10 - 200);
+    }
+    if (isLoad && direction === 'FORWARD' && proj < target.lower) {
+      priceX10 = Math.max(priceX10, anchor10);
+    }
+    if (isLoad && direction === 'REVERSE') {
+      // 售电卖出（高抛）只在公允价以上报价
+      bias = Math.max(bias, 8);
+      if (proj > target.upper) priceX10 = Math.min(priceX10, anchor10);
+    }
+    if (!isLoad && !isGas && direction === 'REVERSE' && proj > target.upper) {
+      // 强制买回时报价更激进，优先贴近最优卖价
+      priceX10 = Math.max(priceX10, anchor10 + 200);
+    }
+    priceX10 = clampBotRollingPriceX10(job.blockNo, priceX10, bias);
+    if (isGas) priceX10 = Math.min(anchor10 + 800, Math.max(priceX10, anchor10 + 50));
+    // 比赛设置里的保护区间优先于画像偏移
+    priceX10 = Math.min(
+      Math.round(priceRange.max * 10),
+      Math.max(Math.round(priceRange.min * 10), priceX10),
+    );
+
     try {
       market.submit({
         resourceId,
         blockNo: job.blockNo,
-        priceX10: botRollingPriceX10(job.blockNo, priceRange.min, priceRange.max, rand),
+        priceX10,
         qty,
         nowMs: job.atMs,
       });
@@ -838,7 +1328,9 @@ export function deserializeGame(s: SerializedGame): Game {
     phase: s.phase,
     ...(s.baseResult ? { baseResult: s.baseResult } : {}),
     ...(s.day ? { day: s.day } : {}),
-    ...(s.botSchedule ? { botSchedule: s.botSchedule } : {}),
+    ...(s.botSchedule
+      ? { botSchedule: { ...s.botSchedule, expectedRtMwh: s.botSchedule.expectedRtMwh ?? {} } }
+      : {}),
   };
 }
 
